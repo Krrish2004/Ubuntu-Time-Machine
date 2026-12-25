@@ -1,6 +1,6 @@
 # Installing Ubuntu Time Machine
 
-Needs Ubuntu 22.04 or newer.
+For Ubuntu on 64-bit Intel and AMD computers.
 
 ## Upgrading from version 2.0: do this first
 
@@ -14,16 +14,15 @@ If an upgrade was already cut off, run the command above, then install the packa
 
 ## Install
 
-There is no ready-made package of version 2.1 yet. Install the tools listed in [PACKAGING.md](PACKAGING.md), then build and install it:
+Download `ubuntu-time-machine_2.1.0_amd64.deb` from the [releases page](https://github.com/Krrish2004/Ubuntu-Time-Machine/releases), then install it from the folder it is in:
 
 ```bash
-git clone https://github.com/Krrish2004/Ubuntu-Time-Machine.git
-cd Ubuntu-Time-Machine
-./build-package.sh
-sudo apt install ./out/ubuntu-time-machine_2.1.0_amd64.deb
+sudo apt install ./ubuntu-time-machine_2.1.0_amd64.deb
 ```
 
-If you have version 2.0, read [the section above](#upgrading-from-version-20-do-this-first) before the last command.
+To build the package yourself, see [PACKAGING.md](PACKAGING.md).
+
+If you have version 2.0, read [the section above](#upgrading-from-version-20-do-this-first) first.
 
 Scheduled backups start at your next login. To start them now, save a profile with a schedule in the app, or run `utm-core service enable`.
 

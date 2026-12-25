@@ -20,6 +20,8 @@ const theme = makeTheme(true);
 const DEPTH = 5; // Windows that can be seen behind the front one
 const NOW = 'now';
 
+const files = (n: number, noun = 'file') => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`;
+
 /** Equal for two listings that show the same. The time of a folder is left out: it says little about its contents. */
 const fingerprint = (l: Listing) => JSON.stringify([l.exists, l.items.map((f) => [f.name, f.type, f.type === 'file' ? [f.size, f.mtime] : f.target]).sort()]);
 
@@ -119,8 +121,8 @@ export default function BrowsePage() {
     setMessage('');
     try {
       const r = await api.verify(b.id);
-      if (r.damaged.length) setError(`${r.damaged.length} damaged files, for example ${r.damaged[0]}. The next backup stores them again.`);
-      else setMessage(`All ${r.files.toLocaleString()} files in this backup are intact.`);
+      if (r.damaged.length) setError(`${files(r.damaged.length, 'damaged file')}, for example ${r.damaged[0]}. The next backup stores damaged files again.`);
+      else setMessage(`This backup is intact. ${files(r.files)} checked.`);
     } catch (e) { setError(errorText(e)); }
     setBusy('');
   };
@@ -326,7 +328,7 @@ function RestoreDialog({ pick, onClose }: { pick: Pick; onClose: () => void }) {
       const { restoredFiles, skippedFiles, errorCount, errors } = r.data;
       setResult({
         severity: errorCount ? 'warning' : 'success',
-        text: `Restored ${restoredFiles.toLocaleString()} files.${skippedFiles ? ` Skipped ${skippedFiles.toLocaleString()} existing files.` : ''}${errorCount ? ` ${errorCount} could not be restored:` : ''}`,
+        text: `Restored ${files(restoredFiles)}.${skippedFiles ? ` Skipped ${files(skippedFiles)} that already existed.` : ''}${errorCount ? ` ${errorCount} could not be restored:` : ''}`,
         errors: errors.slice(0, 10),
       });
     }

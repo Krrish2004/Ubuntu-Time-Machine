@@ -6,7 +6,7 @@ sudo apt install build-essential cmake dpkg-dev file python3 libssl-dev libsqlit
 ./build-package.sh
 ```
 
-The GUI build needs Node.js 18 or newer. Ubuntu 22.04 ships an older one, so install a newer Node.js there.
+The GUI build needs Node.js 18 or newer. If your Ubuntu release ships an older one, install a newer Node.js.
 
 The script builds the engine and the app, runs the tests, and writes `out/ubuntu-time-machine_VERSION_ARCH.deb`. Options:
 
@@ -21,7 +21,7 @@ Dependencies are worked out from the libraries of the computer that builds the p
 
 `./run-dev.sh` builds the engine and starts the app from the source tree. `./run-dev.sh --core-only` builds the engine only.
 
-If Electron stops with "The SUID sandbox helper binary was found, but is not configured correctly", your system restricts the sandbox that Chromium uses, as Ubuntu 24.04 and newer do. Set up the helper once after each `npm ci`. The installed package does this by itself.
+If Electron stops with "The SUID sandbox helper binary was found, but is not configured correctly", your system restricts the sandbox that Chromium uses, as recent Ubuntu releases do. Set up the helper once after each `npm ci`. The installed package does this by itself.
 
 ```bash
 sudo chown root:root src/gui/node_modules/electron/dist/chrome-sandbox
@@ -34,7 +34,8 @@ sudo chmod 4755 src/gui/node_modules/electron/dist/chrome-sandbox
 
 1. Set the version in `CMakeLists.txt` and `src/gui/package.json`.
 2. Run `./build-package.sh` in a clean checkout.
-3. Install the result on a clean system, make a backup and restore a file.
+3. Push. GitHub Actions builds the package on an older Ubuntu, runs the tests, and installs it on current Ubuntu releases, where it makes a backup and restores a file.
+4. Download the package from that run and attach it to a new GitHub release. Do not attach a package built on your own computer: it may need newer libraries than other people have.
 
 ## Tests
 

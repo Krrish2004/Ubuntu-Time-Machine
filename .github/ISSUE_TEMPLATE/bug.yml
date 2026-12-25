@@ -1,0 +1,26 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+  - type: input
+    id: system
+    attributes:
+      label: Ubuntu release, and version from "utm-core --version"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last lines of ~/.config/ubuntu-time-machine/logs/utm.log. It contains names of files, so remove what is private.
+      render: text

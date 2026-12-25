@@ -25,7 +25,7 @@ if(UTM_GUI_DIR)
 endif()
 
 set(CPACK_GENERATOR DEB)
-set(CPACK_PACKAGE_CONTACT "Ubuntu Time Machine Team <support@ubuntutimemachine.org>")
+set(CPACK_PACKAGE_CONTACT "Krrish Choudhary <Krrish2004@users.noreply.github.com>")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Automatic, versioned backups with an easy way back")
 set(CPACK_PACKAGING_INSTALL_PREFIX /usr)
 set(CPACK_STRIP_FILES ON)

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Box } from '@mui/material';
-import { BufferAttribute, BufferGeometry, Color, Fog, Group, MathUtils, PerspectiveCamera, Points, PointsMaterial, Scene } from 'three';
+import { BufferAttribute, BufferGeometry, CanvasTexture, Color, Fog, Group, MathUtils, PerspectiveCamera, Points, PointsMaterial, Scene } from 'three';
 import { copy, light, ORANGE, Parts } from './parts';
 import { reducedMotion, useScene, View } from './canvas';
 
@@ -9,6 +9,20 @@ const GAP = 3.2;
 const SPACE = '#14040E';
 
 interface TunnelView extends View { travel(to: number): void }
+
+/** A soft round dot. Without it, dust close to the camera shows as squares. */
+function dot(): CanvasTexture {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 32, height: 32 });
+  const c = canvas.getContext('2d');
+  if (c) {
+    const g = c.createRadialGradient(16, 16, 0, 16, 16, 16);
+    g.addColorStop(0, '#FFFFFFFF');
+    g.addColorStop(1, '#FFFFFF00');
+    c.fillStyle = g;
+    c.fillRect(0, 0, 32, 32);
+  }
+  return new CanvasTexture(canvas);
+}
 
 function createView(parts: Parts, renderer: Parameters<typeof light>[1], wake: () => void): TunnelView {
   const scene = new Scene();
@@ -35,7 +49,7 @@ function createView(parts: Parts, renderer: Parameters<typeof light>[1], wake: (
   }
   const points = new BufferGeometry();
   points.setAttribute('position', new BufferAttribute(dust, 3));
-  const near = new Points(points, new PointsMaterial({ color: '#E9B7CF', size: 0.035, transparent: true, opacity: 0.75 }));
+  const near = new Points(points, new PointsMaterial({ color: '#E9B7CF', size: 0.05, map: dot(), transparent: true, depthWrite: false, opacity: 0.85 }));
   const far = near.clone();
   scene.add(near, far);
 

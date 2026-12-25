@@ -1,0 +1,60 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    # An older base, so that the package installs on every current Ubuntu.
+    container: ubuntu:jammy
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          apt-get update
+          apt-get install -y build-essential cmake dpkg-dev file python3 libssl-dev libsqlite3-dev zlib1g-dev \
+            nlohmann-json3-dev libgtk-3-0 libnss3 libasound2-dev libgbm1 ca-certificates xz-utils
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The tests check files that the current user cannot read, which does not work as root.
+      - run: |
+          useradd -m builder
+          chown -R builder .
+          su builder -c "PATH='$PATH' ./build-package.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: out/*.deb
+          if-no-files-found: error
+
+  install:
+    needs: package
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: [jammy, noble, resolute]
+    container: ubuntu:${{ matrix.ubuntu }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb
+      - run: apt-get update && apt-get install -y ./*.deb
+      - name: Back up and restore a file
+        run: |
+          mkdir -p /tmp/demo/files /tmp/demo/disk
+          echo hello > /tmp/demo/files/a.txt
+          utm-core save-profile --profile-data '{"name":"CI","sourcePaths":["/tmp/demo/files"],"destinationPath":"/tmp/demo/disk"}'
+          utm-core start-backup -p CI
+          id=$(utm-core --json list-profiles | grep -oE '"id": ?"[^"]+"' | head -1 | cut -d'"' -f4)
+          rm /tmp/demo/files/a.txt
+          utm-core start-restore -b "$id@latest" --path /tmp/demo/files/a.txt
+          grep -qx hello /tmp/demo/files/a.txt
+          ! ldd /opt/ubuntu-time-machine/ubuntu-time-machine | grep 'not found'

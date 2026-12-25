@@ -4,7 +4,7 @@
 
 Automatic, versioned backups for Ubuntu, with an app for going back to earlier versions of your files. Inspired by Apple's Time Machine.
 
-[Install](INSTALLATION.md) · [Build](PACKAGING.md) · [First backup](#first-backup) · [Command line](#command-line)
+[Download](https://github.com/Krrish2004/Ubuntu-Time-Machine/releases) · [Install](INSTALLATION.md) · [Build](PACKAGING.md) · [First backup](#first-backup) · [Command line](#command-line)
 
 ![The overview: time of the latest and next backup, and free space on the backup disk](docs/images/overview.webp)
 
@@ -19,11 +19,13 @@ Automatic, versioned backups for Ubuntu, with an app for going back to earlier v
 - **Optional compression and encryption** (AES-256-GCM).
 - **A command line** that can do everything the app does.
 
-It needs Ubuntu 22.04 or newer. See [INSTALLATION.md](INSTALLATION.md) to install and [PACKAGING.md](PACKAGING.md) to build.
+It runs on Ubuntu. See [INSTALLATION.md](INSTALLATION.md) to install and [PACKAGING.md](PACKAGING.md) to build.
 
 ## Going back in time
 
-![An earlier version of a folder, with the timeline of backups on the right](docs/images/browse.webp)
+![Going back through the backups of a folder and restoring a deleted file](docs/images/demo.gif)
+
+[Watch the whole demo](docs/launch/demo.mp4) (40 seconds, no sound)
 
 ## First backup
 
@@ -83,6 +85,10 @@ Without compression and encryption, the files in `data/` are ordinary files you 
 - `utm_research_paper`: a paper about the project
 
 `./run-dev.sh` builds and starts everything from the source tree. See [PACKAGING.md](PACKAGING.md#working-on-the-app) if the app does not start.
+
+## Contributing
+
+Bug reports and ideas are welcome in [Issues](https://github.com/Krrish2004/Ubuntu-Time-Machine/issues). See [CONTRIBUTING.md](CONTRIBUTING.md) before sending code, [SECURITY.md](SECURITY.md) to report a security problem, and [CHANGELOG.md](CHANGELOG.md) for what is new.
 
 ## License
 
