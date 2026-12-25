@@ -1,218 +1,308 @@
-\documentclass[journal,twoside,10pt]{IEEEtran}
+\documentclass[journal,10pt]{IEEEtran}
 \usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
 \usepackage{graphicx}
-\usepackage{hyperref}
 \usepackage{amsmath}
 \usepackage{xcolor}
 \usepackage{listings}
 \usepackage{booktabs}
 \usepackage{cite}
-\usepackage{algorithmic}
-\usepackage{array}
-\usepackage{textcomp}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\usepackage[hidelinks]{hyperref}
+\pgfplotsset{compat=1.17}
+\usetikzlibrary{positioning,arrows.meta}
 
-% Hyperref setup
 \hypersetup{
-    colorlinks=true,
-    linkcolor=blue,
-    filecolor=magenta,      
-    urlcolor=cyan,
-    pdftitle={Ubuntu Time Machine},
-    pdfauthor={Krrish Choudhary, The LNM Institute of Information Technology},
-    pdfkeywords={backup systems, Linux, Time Machine, system utility, C++, Electron}
+  pdftitle={Ubuntu Time Machine: Crash-Safe Snapshot Backups for the Linux Desktop},
+  pdfauthor={Krrish Choudhary, The LNM Institute of Information Technology},
+  pdfkeywords={backup, snapshots, hard links, crash consistency, Linux, desktop}
 }
 
-% Code listing style
-\lstset{
-  basicstyle=\ttfamily\footnotesize,
-  breaklines=true,
-  commentstyle=\color{green!50!black},
-  keywordstyle=\color{blue},
-  stringstyle=\color{red},
-  numberstyle=\tiny\color{gray},
-  frame=single,
-  rulecolor=\color{black!30},
-  showstringspaces=false,
-  tabsize=2
-}
+\definecolor{plum}{HTML}{772953}
+\definecolor{ember}{HTML}{E95420}
+\definecolor{slate}{HTML}{5F5A66}
+
+\lstset{basicstyle=\ttfamily\footnotesize,breaklines=true,frame=single,rulecolor=\color{black!25},
+  showstringspaces=false,columns=fullflexible,keepspaces=true}
+
+\input{benchmark/results.tex}
 
 \begin{document}
 
-\title{Ubuntu Time Machine: An Automated Backup Solution for Linux Systems}
+\title{Ubuntu Time Machine: Crash-Safe Snapshot Backups for the Linux Desktop}
 
-\author{Krrish~Choudhary,
+\author{Krrish~Choudhary\\
         The~LNM~Institute~of~Information~Technology\\
-        email: krrishchoudhary109@gmaiil.com}
+        \url{https://github.com/Krrish2004/Ubuntu-Time-Machine}%
+\thanks{This report describes version 2.1.0 and replaces the report of March 2025, which described an earlier design. The source code, the benchmark and its results are in the repository.}}
 
-\markboth{Journal of Open Source Systems, Vol. 15, No. 8, March~2025}%
-{Choudhary \MakeLowercase{\textit{et al.}}: Ubuntu Time Machine: An Automated Backup Solution for Linux Systems}
+\markboth{Technical Report, December 2026}{Choudhary: Ubuntu Time Machine}
 
 \maketitle
 
 \begin{abstract}
-This paper presents Ubuntu Time Machine, an automated backup solution for Linux systems inspired by Apple's Time Machine. The application combines a high-performance C++ core engine with an Electron-based graphical user interface to provide users with seamless backup and restore functionality. We discuss the system architecture, implementation details, and deployment process, highlighting the advantages of integrating native system components with modern web technologies for desktop applications. The resulting solution offers Linux users an intuitive, reliable backup experience without requiring command-line expertise.
+Ubuntu Time Machine is an open-source backup program for the Linux desktop. Every backup is a complete folder tree in which unchanged files are hard links to the previous backup, so that files can be recovered with ordinary tools even without the program. This report describes how the program decides that a file is unchanged, how it orders its writes so that an interrupted backup is never mistaken for a finished one, how it continues after an interruption, and how it encrypts files without giving up incremental backups. We compare it with rsync and restic on two workloads. A backup of \nTreeFiles{} files in which nothing changed takes \rTreeUtmUnchanged\,s, close to rsync (\rTreeRsyncUnchanged\,s) and restic (\rTreeResticUnchanged\,s). The design has a price: restic stores the same files in a quarter of the space, stores a small change to a large file far more cheaply, and restores many small files faster. In \killTrials{} trials that killed the program at random moments, no finished backup was damaged.
 \end{abstract}
 
 \begin{IEEEkeywords}
-backup systems, Ubuntu, Linux, Time Machine, system utility, C++, Electron
+Backup, snapshots, hard links, crash consistency, authenticated encryption, Linux, desktop applications.
 \end{IEEEkeywords}
 
 \section{Introduction}
-Data loss remains a persistent problem for computer users at all levels. While enterprise solutions offer robust backup systems, many individual Linux users lack intuitive, automated backup tools. Ubuntu Time Machine addresses this gap by providing an easy-to-use, automated backup solution specifically designed for Ubuntu and other Linux distributions.
 
-The project aims to achieve several key objectives:
-\begin{itemize}
-    \item Provide an intuitive backup interface accessible to users of all skill levels
-    \item Implement efficient incremental backup algorithms to minimize storage requirements
-    \item Maintain high performance through a compiled C++ core engine
-    \item Deliver a modern, responsive user interface using web technologies
-    \item Integrate seamlessly with the Linux desktop environment
-\end{itemize}
+\IEEEPARstart{B}{ackups} fail people in two ways: they are not made, or they cannot be used when they are needed. Apple's Time Machine~\cite{apple} addressed both on the Mac. It backs up every hour without being asked, and lets people look at a folder as it was at an earlier time.
 
-Inspired by Apple's Time Machine, our application allows users to configure backup schedules, select specific directories for inclusion or exclusion, and easily restore files from previous backups.
+Linux has excellent backup engines, among them restic~\cite{restic} and Borg~\cite{borg}, but they are made for the command line and keep data in repositories that only they can read. Ubuntu Time Machine takes a different position. It is made for one person with one computer and one external disk, and it follows three rules:
 
-\section{System Architecture}
-Ubuntu Time Machine employs a hybrid architecture that combines the performance benefits of native code with the flexibility and rich user interface capabilities of web technologies. The system consists of two primary components:
+\begin{enumerate}
+  \item \textbf{A backup is a folder.} Without compression and encryption, any file manager can copy files back.
+  \item \textbf{A backup that is listed is complete.} Losing power or pulling out the disk may cost the backup in progress, but must not damage earlier ones or leave half a backup that looks whole.
+  \item \textbf{Going back is as easy as looking.} The app shows a folder at any time in the past, marks what is different now, and restores it.
+\end{enumerate}
 
-\subsection{Core Engine}
-The backup core is implemented in C++ to provide:
-\begin{itemize}
-    \item High-performance file system operations
-    \item Efficient snapshot management
-    \item Incremental backup algorithms to minimize storage requirements
-    \item Direct system access for file permissions preservation
-    \item Cross-platform compatibility across Linux distributions
-\end{itemize}
+This report explains the design that follows from these rules (Sections~\ref{sec:design} to~\ref{sec:app}), measures what it costs (Section~\ref{sec:eval}), and states its limits (Section~\ref{sec:limits}).
 
-The core engine handles:
-\begin{itemize}
-    \item File system monitoring and change detection
-    \item Creating and managing backups (full and incremental)
-    \item Efficient file storage and retrieval
-    \item Database management for backup metadata
-    \item Compression and encryption
-    \item Scheduled operations
-\end{itemize}
+\section{Related Work}
 
-This component runs with elevated privileges to access all file system locations and maintains backup integrity through robust error handling and verification procedures.
+Versioning file systems such as Elephant~\cite{elephant} keep old versions inside the file system and study which of them to forget. Our thinning rules serve the same purpose for whole backups. Soules et al.~\cite{soules} show that the metadata of versions can take as much space as the data; Section~\ref{sec:eval} finds the same effect here.
 
-\subsection{Graphical User Interface}
-The GUI is built with Electron and React with TypeScript, offering:
-\begin{itemize}
-    \item Cross-platform compatibility through Chromium and Node.js
-    \item Responsive interface with Material-UI components
-    \item Backend communication via IPC (Inter-Process Communication)
-    \item System tray integration for background operation
-    \item Dashboard with backup status and statistics
-    \item Profile management for configuring backup settings
-    \item File browser for restore operations
-\end{itemize}
+Venti~\cite{venti} introduced archival storage in which blocks are addressed by a hash of their contents, so that equal blocks are stored once. Restic and Borg apply this idea to chunks whose borders depend on the contents. Meyer and Bolosky~\cite{meyer} found that on desktop computers, whole-file deduplication achieves about three quarters of the savings of the most aggressive block-level method. This supports sharing whole files, which is all that hard links can do.
 
-This approach enables rapid development of feature-rich interfaces while maintaining native application performance for critical backup operations.
+Hard-linked snapshots are well known from \texttt{rsync -{}-link-dest}~\cite{rsync} and are also used by Timeshift~\cite{timeshift}, which is meant for system files rather than personal ones. D\'ej\`a Dup~\cite{dejadup} offers a simple app for personal files on top of existing engines. Ubuntu Time Machine adds to the hard-link approach an index with checksums, a defined order of writes, resumption, and optional encryption.
 
-\section{Implementation Details}
-\subsection{Backup Algorithm}
-Ubuntu Time Machine implements an incremental backup strategy that only stores changes between snapshots, significantly reducing storage requirements compared to full backups. The system uses file modification timestamps and checksums to identify changed files, and hard links to efficiently store unchanged files without duplication.
+\section{Design}\label{sec:design}
 
-\subsection{Command Line Interface}
-In addition to the GUI, the application provides a powerful CLI for advanced users and scripting:
+\subsection{Structure}
 
-\begin{lstlisting}[language=bash]
-# List all backup profiles
-ubuntu-time-machine list-profiles
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, box/.style={draw=plum, thick, rounded corners=2pt, minimum height=7.5mm, align=center, fill=white},
+  arr/.style={-{Stealth[length=2mm]}, thick, slate}]
+  \node[box, minimum width=25mm] (gui) {App\\(Electron, React)};
+  \node[box, minimum width=22mm, right=5mm of gui] (cli) {Terminal\\and scripts};
+  \node[box, minimum width=22mm, right=5mm of cli] (svc) {User service\\(systemd)};
+  \node[box, fill=plum, text=white, minimum width=79mm, below=8mm of cli] (core) {\texttt{utm-core}: backup, restore, verify, schedule, clean up (C++20)};
+  \node[box, minimum width=37mm, below=7mm of core.south west, anchor=north west] (cfg) {Settings and state\\in the home folder};
+  \node[box, draw=ember, minimum width=37mm, below=7mm of core.south east, anchor=north east] (disk) {Backup disk:\\folder trees and indexes};
+  \draw[arr] (gui) -- node[left] {JSON} (gui |- core.north);
+  \draw[arr] (cli) -- (core);
+  \draw[arr] (svc) -- (svc |- core.north);
+  \draw[arr] (cfg |- core.south) -- (cfg);
+  \draw[arr] (disk |- core.south) -- (disk);
+\end{tikzpicture}
+\caption{One engine does all the work. The app, the terminal and the scheduler are three ways to start it.}
+\label{fig:structure}
+\end{figure}
 
-# Create a backup using a specific profile
-ubuntu-time-machine backup --profile=home_backup
+One program, \texttt{utm-core}, contains the whole engine (Fig.~\ref{fig:structure}). The app starts it as a separate process and reads its JSON output, so everything the app can do can also be done in a script, and closing the app does not stop a backup. Everything runs as the user who owns the files; no part of the engine needs administrator rights. Files that this user cannot read are skipped and reported, and the backup is marked as incomplete.
 
-# Restore files from a specific backup
-ubuntu-time-machine restore --profile=home_backup --time="2023-05-15 14:30" --source="/home/user/Documents" --destination="/tmp/restored"
-\end{lstlisting}
+\subsection{Snapshots}
 
-The CLI implementation follows POSIX standards and provides comprehensive help documentation for all commands and options.
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  \node[anchor=south west, inner sep=0] (img) at (0,0) {\includegraphics[width=0.76\columnwidth]{figures/snapshots.png}};
+  \begin{scope}[x={(img.south east)}, y={(img.north west)}]
+    \node[text=white] at (0.308,0.907) {\textit{a}};
+    \node[text=white] at (0.4635,0.84) {\textit{b}};
+    \node[text=white] at (0.771,0.7) {\textit{d}};
+    \node[text=white] at (0.308,0.689) {\textit{a}};
+    \node[text=white] at (0.4635,0.6206) {\textit{b}};
+    \node[text=white] at (0.617,0.554) {\textit{c}};
+    \node[text=white] at (0.31,0.471) {\textit{a}};
+    \node[text=white] at (0.4635,0.404) {\textit{b}};
+    \node[text=white] at (0.617,0.336) {\textit{c}};
+    \node[anchor=west] at (0.93,0.70) {Wednesday};
+    \node[anchor=west] at (0.93,0.485) {Tuesday};
+    \node[anchor=west] at (0.93,0.265) {Monday};
+    \node[anchor=west] at (1.0,0.15) {Disk};
+  \end{scope}
+\end{tikzpicture}
+\caption{Three snapshots on one disk. Solid blocks are stored files; glass blocks are hard links to the same data. File \textit{a} never changed, \textit{b} changed on Tuesday, \textit{c} was deleted on Wednesday, and \textit{d} is new on Wednesday. The disk holds five files, and each snapshot shows a complete folder. (Modelled in Sculta~\cite{sculta}.)}
+\label{fig:snapshots}
+\end{figure}
 
-\subsection{Security Considerations}
-Security is paramount in backup applications that handle sensitive user data. Our implementation:
-\begin{itemize}
-    \item Preserves original file permissions and ownership
-    \item Encrypts backup data when stored on external media
-    \item Validates backup integrity through checksums
-    \item Runs core operations with appropriate permissions
-\end{itemize}
+A snapshot is a folder named after its time in UTC. It holds a complete tree of the chosen folders under \texttt{data/}, an index in \texttt{manifest.db}, and a summary in \texttt{info.json}. A file that did not change since the previous snapshot becomes a hard link to it, so it takes no new space for its contents (Fig.~\ref{fig:snapshots}). Deleting a snapshot removes only its links. The file system frees the contents when the last link is gone, so snapshots can be deleted in any order and no garbage collection is needed.
 
-\subsection{Deployment Package}
-The application is distributed as a Debian package (.deb) to ensure seamless installation on Ubuntu and derivative distributions. The package:
-\begin{itemize}
-    \item Installs the C++ core binary and shared libraries
-    \item Deploys the Electron application bundle
-    \item Creates appropriate desktop integration files
-    \item Configures system permissions
-\end{itemize}
+All links to a file share one set of permissions and times. If these were kept on the stored file, changing the permissions of the original would either alter old snapshots or force a new copy. The index, an SQLite database, therefore records the metadata of every entry: size, times, mode, owner, extended attributes, link target, and the SHA-256 checksum of the stored bytes. Restoring uses the index, and the folder tree is there for people.
 
-The build process includes:
-\begin{itemize}
-    \item CMake for the C++ core component
-    \item Node.js and webpack for the Electron GUI
-    \item Debian packaging tools for creating the installable package
-\end{itemize}
+\subsection{Is the File Unchanged?}\label{sec:changed}
 
-\section{Evaluation}
-Preliminary testing shows that Ubuntu Time Machine achieves competitive performance compared to existing Linux backup solutions. The application successfully balances ease of use with backup efficiency, making it suitable for both novice and advanced users.
+Reading every file on every backup would be safe but slow. Trusting size and modification time is fast, but wrong when a program replaces contents and then restores the old time. The engine uses three cases:
 
-Performance benchmarks indicate that the C++ core can process approximately 100GB of data per hour on typical consumer hardware, with minimal system resource utilization during incremental backups.
+\begin{enumerate}
+  \item If size or modification time differ, the file is copied.
+  \item If size, modification time and inode change time are all equal, the file is linked.
+  \item If only the change time differs, someone touched the inode. The file is read, and linked only if its checksum matches the index.
+\end{enumerate}
 
-Table~\ref{tab:comparison} shows a comparison between Ubuntu Time Machine and other popular backup solutions available for Linux systems.
+Ordinary programs cannot set the change time, which makes the second case trustworthy without reading the file. The third case costs a read only when it is needed, for example after \texttt{chmod}. With compression or encryption the stored checksum does not describe the original contents, so the file is copied instead.
+
+\subsection{Order of Writes}\label{sec:order}
+
+File systems may write data to the disk in a different order than programs asked for, and many applications lose data in a crash because they assume otherwise~\cite{pillai}. A backup goes through these steps:
+
+\begin{enumerate}
+  \item Create \texttt{NAME.inprogress} and copy or link files into it.
+  \item Every 5\,000 files or 30 seconds, flush the disk with \texttt{syncfs}, and only then commit the index rows of those files.
+  \item Read the new files back and compare their checksums. The page cache is dropped first, so that the disk is tested and not the memory.
+  \item Write \texttt{info.json} and flush the disk again.
+  \item Rename the folder to \texttt{NAME} and flush its parent.
+\end{enumerate}
+
+Two properties follow. First, a committed index row always describes a file that has reached the disk. Second, the rename in step 5 is atomic, so a snapshot has its final name only when everything in it is durable. Deletion works in reverse: the folder is renamed to \texttt{NAME.deleting} before anything in it is removed.
+
+\subsection{Continuing After an Interruption}
+
+An unfinished snapshot is not thrown away. The next backup starts a new snapshot and uses both the unfinished one and the latest finished one as sources of links. Because of the first property above, every file in the committed index of the unfinished snapshot can be linked instead of copied. Files taken from it are still marked as unverified, so step 3 checks them.
+
+If verification ever finds a damaged file, the engine leaves a mark on the disk. The next backup then checks each stored file before linking to it, and copies the damaged ones again. The damage does not spread into new snapshots.
+
+\subsection{Forgetting}
+
+After each backup, old snapshots are thinned out. By default the engine keeps every snapshot from the 24 hours before the newest one, and the newest of each of the last 30 days, 52 weeks, 24 months and 10 years that have one. With hourly backups this bounds the number of snapshots to about 140. When the disk is full, the oldest snapshot goes first. The newest one is never deleted.
+
+\subsection{Compression and Encryption}
+
+Both are optional and work on single files, so that unchanged files can still be linked. Data is compressed with Deflate and then encrypted. The passphrase is turned into a master key with scrypt~\cite{scrypt} ($N=2^{15}$, $r=8$, $p=1$). Each file gets a random 128-bit salt, from which HKDF~\cite{hkdf} derives its own key. The contents are split into chunks of 64\,KiB, each sealed with AES-256-GCM~\cite{gcm}. The nonce is the number of the chunk together with a flag for the last one, as in the STREAM construction~\cite{stream}. Chunks therefore cannot be reordered, and a file cannot be cut short, without being noticed.
+
+Checksums cover the stored bytes, so a backup can be verified without the passphrase. File names, sizes and times are \emph{not} encrypted. This is the price of keeping a browsable tree, and the app says so.
+
+\subsection{Restoring}
+
+Each file is decoded into a temporary file, its checksum is compared, and only then is it renamed into place, so a damaged backup never replaces a good file. By default an existing file is kept and the restored one gets a new name. Symbolic links are created last, so that no file is ever written through a restored link. Stored paths are checked before use, because the disk may have been changed on another computer.
+
+\section{The App}\label{sec:app}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.485\textwidth]{figures/overview.jpg}\hfill
+\includegraphics[width=0.485\textwidth]{figures/browse.jpg}
+\caption{The app. Left: the overview during a backup; the minute marks of the clock light up as it progresses. Right: a folder as it was the evening before. One file has changed since and one is missing now. The arrows jump to the previous or next time the folder looked different.}
+\label{fig:app}
+\end{figure*}
+
+The app has one main idea: a stack of windows, each showing the same folder in an older backup (Fig.~\ref{fig:app}). Most neighbouring backups of a folder are equal, so stepping through them one by one is tedious. Two arrows jump to the nearest backup in which the folder looks different. Files that have changed or disappeared since are marked, which answers the question people usually have: what did I lose?
+
+The overview shows a clock on a stack of plates that stands on a disk. The clock shows the time of the latest backup, each plate stands for a backup, up to eight, and the disk slides away when it is not connected. The 3D parts are described in a short Sculta~\cite{sculta} script, from which both the app and its icons are made. Fig.~\ref{fig:snapshots} of this report comes from a second script. The scene is drawn only when something changes, and motion is turned off for people who ask their system for less of it.
+
+\section{Evaluation}\label{sec:eval}
+
+\subsection{Method}
+
+We compare version 2.1.0 with rsync 3.5.2 using \texttt{-{}-link-dest}, and with restic 0.18.1, both with otherwise default settings that keep all metadata. Restic always encrypts, and compresses by default. Ubuntu Time Machine is measured in three forms: with its default settings, without reading new files back, and with compression level 6 and encryption.
+
+There are two workloads. \emph{Small files} is a \texttt{node\_modules} folder with \nTreeFiles{} files and \nTreeSize\,MB. \emph{Large files} is four files of random data with \nLargeSize\,MB in total. Each run makes a first backup, a second with nothing changed, and a third after a change: a line added to 1\,\% of the small files, or 1\,MiB overwritten in the middle of one large file. Finally, a folder of \nPartFiles{} small files, or one large file, is restored, and the result is compared with the original.
+
+The computer has an Intel Core i7-13700HX and runs Linux 7.0. The files are on a Micron 3400 NVMe SSD, and the backups go to a Toshiba KBG30 NVMe SSD, both with ext4. Times include flushing the disk. File contents are dropped from the page cache before each step, but file metadata stays cached for all programs. The order of the programs is shuffled. We report the median of three runs, and plots show the lowest and highest. The desktop was running during the measurements, and the spread between runs is sometimes large, so small differences should not be trusted.
+
+\subsection{Time}
+
+\pgfplotsset{timeplot/.style={
+  scale only axis, width=0.33\columnwidth, height=21mm, xbar, bar width=5.5pt, xmin=0, ymin=-0.6, ymax=4.6,
+  ytick={0,1,2,3,4}, tick label style={font=\scriptsize}, title style={font=\footnotesize, yshift=-1.5mm},
+  axis x line*=bottom, axis y line*=left, y axis line style={draw=none}, ytick style={draw=none}, xtick style={black!40},
+  xmajorgrids, grid style={black!10}, enlarge x limits={upper, value=0.06}, max space between ticks=22,
+  }}
+\newcommand{\bars}[1]{\addplot[fill=plum, draw=none, error bars/.cd, x dir=both, x explicit, error bar style={black!70, line width=0.5pt}, error mark options={rotate=90, mark size=1.5pt, black!70}] coordinates {#1};}
+\begin{figure}[!t]
+\centering
+\footnotesize\textbf{Small files}\\[1mm]
+\begin{tikzpicture}
+  \begin{axis}[timeplot, title={First backup}, yticklabels={restic,rsync,UTM encrypted,UTM no check,UTM}]\bars{\plotTreeFirst}\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+  \begin{axis}[timeplot, title={1\,\% changed}, yticklabels={}]\bars{\plotTreeChanged}\end{axis}
+\end{tikzpicture}\\[1mm]
+\textbf{Large files}\\[1mm]
+\begin{tikzpicture}
+  \begin{axis}[timeplot, title={First backup}, yticklabels={restic,rsync,UTM encrypted,UTM no check,UTM}]\bars{\plotLargeFirst}\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+  \begin{axis}[timeplot, title={1\,MiB changed}, yticklabels={}]\bars{\plotLargeChanged}\end{axis}
+\end{tikzpicture}
+\caption{Time in seconds until the backup is on the disk; shorter is better. Bars are medians of three runs, and lines show the lowest and highest.}
+\label{fig:time}
+\end{figure}
+
+Fig.~\ref{fig:time} shows the times. When nothing changed, all programs are about equally fast: for the small files, Ubuntu Time Machine needs \rTreeUtmUnchanged\,s, rsync \rTreeRsyncUnchanged\,s and restic \rTreeResticUnchanged\,s, and for the large files all of them need less than a second. The same holds when 1\,\% of the small files changed. This is the case that matters most, because it is repeated every hour.
+
+The first backup of the small files takes \rTreeUtmFirst\,s, longer than rsync (\rTreeRsyncFirst\,s) and much longer than restic (\rTreeResticFirst\,s). Restic packs many small files into few large ones, while a folder tree needs a separate file for each. For the large files, the default settings take \rLargeUtmFirst\,s, against \rLargeRsyncFirst\,s for rsync and \rLargeResticFirst\,s for restic, and part of the difference is the time to read everything back. For the small files, the cost of this check disappears in the spread between runs.
+
+Compression with encryption is the slowest form by far, with \rLargeUtmEncFirst\,s for the large files. Deflate runs on a single core and gains nothing on random data. The program does not detect this and compresses anyway.
+
+\subsection{Space}
 
 \begin{table}[!t]
-\caption{Comparison of Backup Solutions for Linux}
-\label{tab:comparison}
+\caption{Space Used by Each Backup, in MB}
+\label{tab:space}
 \centering
-\begin{tabular}{|p{2cm}|c|c|c|c|}
-\hline
-\textbf{Feature} & \textbf{Ubuntu Time Machine} & \textbf{Déjà Dup} & \textbf{Timeshift} & \textbf{Borg} \\
-\hline
-GUI & Yes & Yes & Yes & No \\
-\hline
-Incremental Backups & Yes & Yes & Yes & Yes \\
-\hline
-File Versioning & Yes & Yes & Limited & Yes \\
-\hline
-Compression & Yes & Yes & No & Yes \\
-\hline
-Encryption & Yes & Yes & No & Yes \\
-\hline
-System Integration & Full & Partial & Full & Minimal \\
-\hline
-Ease of Use & High & High & Medium & Low \\
-\hline
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{Small files} & \multicolumn{3}{c}{Large files}\\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+& First & Same & 1\,\% & First & Same & 1\,MiB\\
+\midrule
+UTM & \rTreeUtmFirstSpace & \rTreeUtmUnchangedSpace & \rTreeUtmChangedSpace & \rLargeUtmFirstSpace & \rLargeUtmUnchangedSpace & \rLargeUtmChangedSpace\\
+UTM encrypted & \rTreeUtmEncFirstSpace & \rTreeUtmEncUnchangedSpace & \rTreeUtmEncChangedSpace & \rLargeUtmEncFirstSpace & \rLargeUtmEncUnchangedSpace & \rLargeUtmEncChangedSpace\\
+rsync & \rTreeRsyncFirstSpace & \rTreeRsyncUnchangedSpace & \rTreeRsyncChangedSpace & \rLargeRsyncFirstSpace & \rLargeRsyncUnchangedSpace & \rLargeRsyncChangedSpace\\
+restic & \rTreeResticFirstSpace & \rTreeResticUnchangedSpace & \rTreeResticChangedSpace & \rLargeResticFirstSpace & \rLargeResticUnchangedSpace & \rLargeResticChangedSpace\\
+\bottomrule
 \end{tabular}
 \end{table}
 
-\section{Future Work}
-Several enhancements are planned for future releases:
+Table~\ref{tab:space} shows the space on the disk. Two weaknesses are plain.
+
+The first is metadata. When nothing changed, a new backup of the small files still takes \rTreeUtmUnchangedSpace\,MB. Rsync needs \rTreeRsyncUnchangedSpace\,MB for the folders alone; the rest is our index, which is written in full for each snapshot. Restic needs almost nothing, because unchanged folders are shared as well.
+
+The second is large files. After 1\,MiB was overwritten, both programs that use hard links store the whole file of 537\,MB again, while restic stores \rLargeResticChangedSpace\,MB.
+
+Restic also stores the first backup of the small files in \rTreeResticFirstSpace\,MB instead of \rTreeUtmFirstSpace\,MB. It compresses, stores equal contents once, and does not lose the unused end of the last disk block of each file. With compression, Ubuntu Time Machine comes down to \rTreeUtmEncFirstSpace\,MB.
+
+\subsection{Restoring}
+
+Restoring one large file takes \rLargeUtmRestore\,s with Ubuntu Time Machine, \rLargeRsyncRestore\,s with rsync and \rLargeResticRestore\,s with restic. For the folder of \nPartFiles{} small files the picture is different: \rTreeUtmRestore\,s, against \rTreeRsyncRestore\,s and \rTreeResticRestore\,s. The engine flushes every restored file to the disk before it renames it into place. This is safe but slow, and flushing files in groups would keep most of the safety.
+
+\subsection{Interruptions}
+
+We changed 1\,\% of the small files, started a backup, and killed the process with \texttt{SIGKILL} at a random moment. Half of the \killTrials{} trials used a full backup that copies every file, and half a normal one that links unchanged files; the moment was drawn from the length of such a backup. After each trial we verified every file in the newest finished backup. All of them were still running when they were killed: \killFull{} full and \killLinked{} normal backups. The number of finished backups with damage was \killDamaged. After the last trial a normal backup completed, and a folder restored from it was equal to the original.
+
+Beyond this experiment, 28 tests run real backups and restores through the command line. Among other things they cover a full disk, a disk that was removed, damaged files, a manipulated index, and restoring over existing files and links. The finished package was installed on three Ubuntu releases, where it made a backup and restored a file.
+
+\section{Limits}\label{sec:limits}
+
 \begin{itemize}
-    \item Network backup support for remote storage
-    \item Backup verification and automatic repair
-    \item Enhanced visualization of storage space utilization
-    \item Integration with cloud storage providers
-    \item Multi-language support
-    \item Improved accessibility features
+  \item \textbf{Whole files.} A small change to a large file stores the whole file again. Virtual machine images and mail archives in one file are a poor fit.
+  \item \textbf{Moved files are copied.} Files are matched by path, so renaming a folder stores its contents again.
+  \item \textbf{Hard links are required.} On FAT and exFAT every backup would be a full copy.
+  \item \textbf{No frozen view.} Files are read while programs may be writing to them. A file that changes during the backup is copied again next time, but the copy in between can be inconsistent.
+  \item \textbf{Visible names.} Encryption hides contents, not names and sizes.
+  \item \textbf{The evaluation is small.} It covers one computer, two workloads and three runs. Killing a process is also gentler than losing power, which we have not tested.
 \end{itemize}
 
 \section{Conclusion}
-Ubuntu Time Machine demonstrates the viability of developing user-friendly system utilities for Linux by combining native code performance with modern GUI frameworks. The application fills an important gap in the Linux desktop ecosystem by providing an automated, intuitive backup solution accessible to users of all technical abilities.
 
-By packaging the application as a standard Debian package, we ensure easy distribution and installation across Ubuntu and related distributions. The hybrid architecture proves effective for system utilities that require both performance and usability.
-
-The project represents a significant step forward in providing Linux users with the same level of intuitive data protection tools that have long been available on other operating systems, while respecting the unique requirements and capabilities of the Linux environment.
+Hard-linked folder trees are an old idea, and block-level deduplication beats them on space. For one person with an external disk they have a quality that is hard to replace: the backup is just files. This report shows that such trees can be made safe against interruption by ordering a few writes carefully, and that metadata and checksums belong in an index beside the tree. The measurements also point to the next steps: smaller indexes for backups in which little changed, and flushing restored files in groups instead of one by one.
 
 \begin{thebibliography}{00}
-\bibitem{apple} Apple Inc., "Time Machine," \url{https://support.apple.com/guide/mac-help/back-up-files-mh35860/mac}, 2023.
-\bibitem{rsync} A. Tridgell and P. Mackerras, "The rsync algorithm," Technical Report TR-CS-96-05, Australian National University, 1996.
-\bibitem{electron} GitHub Inc., "Electron: Build cross-platform desktop apps with JavaScript, HTML, and CSS," \url{https://www.electronjs.org/}, 2023.
-\bibitem{debian} Debian Project, "Debian Policy Manual," \url{https://www.debian.org/doc/debian-policy/}, 2023.
-\bibitem{dejaDup} M. Stadlmayr, "Déjà Dup Backup Tool," \url{https://gitlab.gnome.org/World/deja-dup}, 2023.
-\bibitem{timeshift} T. Bhagat, "Timeshift - System Restore Tool," \url{https://github.com/teejee2008/timeshift}, 2022.
-\bibitem{borg} The Borg Collective, "Borg Backup," \url{https://www.borgbackup.org/}, 2023.
+\bibitem{apple} Apple Inc., ``Back up your files with Time Machine on Mac,'' Mac User Guide. [Online]. Available: \url{https://support.apple.com/guide/mac-help/mh35860/mac}
+\bibitem{restic} The restic authors, ``restic: Fast, secure, efficient backup program.'' [Online]. Available: \url{https://restic.net}
+\bibitem{borg} The Borg Collective, ``BorgBackup.'' [Online]. Available: \url{https://www.borgbackup.org}
+\bibitem{elephant} D. S. Santry, M. J. Feeley, N. C. Hutchinson, A. C. Veitch, R. W. Carton, and J. Ofir, ``Deciding when to forget in the Elephant file system,'' in \emph{Proc. 17th ACM Symp. Operating Systems Principles (SOSP)}, 1999, pp. 110--123.
+\bibitem{soules} C. A. N. Soules, G. R. Goodson, J. D. Strunk, and G. R. Ganger, ``Metadata efficiency in versioning file systems,'' in \emph{Proc. 2nd USENIX Conf. File and Storage Technologies (FAST)}, 2003.
+\bibitem{venti} S. Quinlan and S. Dorward, ``Venti: A new approach to archival data storage,'' in \emph{Proc. Conf. File and Storage Technologies (FAST)}, 2002, pp. 89--102.
+\bibitem{meyer} D. T. Meyer and W. J. Bolosky, ``A study of practical deduplication,'' in \emph{Proc. 9th USENIX Conf. File and Storage Technologies (FAST)}, 2011, pp. 1--13.
+\bibitem{rsync} A. Tridgell and P. Mackerras, ``The rsync algorithm,'' Australian National University, Tech. Rep. TR-CS-96-05, 1996.
+\bibitem{timeshift} ``Timeshift: System restore tool for Linux.'' [Online]. Available: \url{https://github.com/linuxmint/timeshift}
+\bibitem{dejadup} ``D\'ej\`a Dup Backups.'' [Online]. Available: \url{https://gitlab.gnome.org/World/deja-dup}
+\bibitem{sculta} ``Sculta: Headless 3D modeling engine.'' [Online]. Available: \url{https://www.npmjs.com/package/sculta-3d}
+\bibitem{pillai} T. S. Pillai, V. Chidambaram, R. Alagappan, S. Al-Kiswany, A. C. Arpaci-Dusseau, and R. H. Arpaci-Dusseau, ``All file systems are not created equal: On the complexity of crafting crash-consistent applications,'' in \emph{Proc. 11th USENIX Symp. Operating Systems Design and Implementation (OSDI)}, 2014, pp. 433--448.
+\bibitem{scrypt} C. Percival and S. Josefsson, ``The scrypt password-based key derivation function,'' RFC 7914, 2016.
+\bibitem{hkdf} H. Krawczyk and P. Eronen, ``HMAC-based extract-and-expand key derivation function (HKDF),'' RFC 5869, 2010.
+\bibitem{gcm} M. Dworkin, ``Recommendation for block cipher modes of operation: Galois/Counter Mode (GCM) and GMAC,'' NIST Special Publication 800-38D, 2007.
+\bibitem{stream} V. T. Hoang, R. Reyhanitabar, P. Rogaway, and D. Viz\'ar, ``Online authenticated-encryption and its nonce-reuse misuse-resistance,'' in \emph{Advances in Cryptology -- CRYPTO 2015}, 2015, pp. 493--517.
 \end{thebibliography}
 
 \end{document}

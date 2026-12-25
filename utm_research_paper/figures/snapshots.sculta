@@ -1,0 +1,30 @@
+# Three snapshots on one disk. Solid blocks are stored files; glass blocks are hard links to them.
+#   sculta eval --strict --scene --out snapshots.glb < snapshots.sculta
+def tray(z) = rect2d(5.4, 2.0, r=0.3, segs=12) | extrude2d(-0.05, 0.05) | bevel(outer_rim, 0.02, segs=2) | move(0, 0, z) | smooth(35) | mat("tray", color=(0.47,0.16,0.33), metallic=0.1, roughness=0.5)
+def file(x, z) = rect2d(0.72, 0.95, r=0.08, segs=6) | extrude2d(0, 0.42) | bevel(outer_rim, 0.03, segs=2) | move(x, 0, z + 0.05) | smooth(35) | mat("stored", color=(0.91,0.33,0.13), roughness=0.4)
+def linked(x, z) = rect2d(0.72, 0.95, r=0.08, segs=6) | extrude2d(0, 0.42) | bevel(outer_rim, 0.03, segs=2) | move(x, 0, z + 0.05) | smooth(35) | mat("linked", color=(0.97,0.80,0.72,0.55), alpha=0.55, roughness=0.3)
+def rod(x, z) = cyl(0.045, 1.13, segs=20, at=(x, 0, z + 1.035)) | mat("rod", color=(0.35,0.10,0.24), roughness=0.4)
+
+tray1 = tray(0)
+tray2 = tray(1.6)
+tray3 = tray(3.2)
+
+# a: never changed. b: changed before the second. c: deleted before the third. d: new in the third.
+a1 = file(-1.95, 0)
+a2 = linked(-1.95, 1.6)
+a3 = linked(-1.95, 3.2)
+b1 = file(-0.65, 0)
+b2 = file(-0.65, 1.6)
+b3 = linked(-0.65, 3.2)
+c1 = file(0.65, 0)
+c2 = linked(0.65, 1.6)
+d3 = file(1.95, 3.2)
+
+ra1 = rod(-1.95, 0)
+ra2 = rod(-1.95, 1.6)
+rb2 = rod(-0.65, 1.6)
+rc1 = rod(0.65, 0)
+
+_rib = box(0.03, 2.1, 0.05)
+drive = rect2d(6.2, 2.7, r=0.4, segs=12) | extrude2d(-0.28, 0.28) | bevel(outer_rim, 0.08, segs=4) | cut(_rib, at=[(-2.4 + i*0.16, 0, 0.29) for i in range(12)]) | move(0, 0, -0.75) | smooth(35) | mat("drive", color=(0.30,0.28,0.32), metallic=0.6, roughness=0.4)
+drive_led = slot2d(0.3, 0.07, segs=8) | extrude2d(0.27, 0.292) | move(2.5, -1.0, -0.75) | mat("drive_led", color=(0.3,0.95,0.5), emissive=(0.2,0.9,0.4), roughness=0.3)

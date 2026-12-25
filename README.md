@@ -82,7 +82,7 @@ Without compression and encryption, the files in `data/` are ordinary files you 
 - `src/gui`: the app (Electron, React). It only calls `utm-core --json`.
 - `src/gui/assets/models`: the 3D parts of the app, as a [Sculta](https://www.npmjs.com/package/sculta-3d) script and the model made from it. `npm run icons` in `src/gui` draws the icons and the banner above from the same model.
 - `src/system_integration`: launcher, service and package scripts
-- `utm_research_paper`: a paper about the project
+- `utm_research_paper`: [a report](utm_research_paper/utm_paper.pdf) on the design, with measurements against rsync and restic, and the benchmark to repeat them
 
 `./run-dev.sh` builds and starts everything from the source tree. See [PACKAGING.md](PACKAGING.md#working-on-the-app) if the app does not start.
 
