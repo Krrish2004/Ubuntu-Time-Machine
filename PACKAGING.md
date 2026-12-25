@@ -33,9 +33,9 @@ sudo chmod 4755 src/gui/node_modules/electron/dist/chrome-sandbox
 ## Releasing
 
 1. Set the version in `CMakeLists.txt` and `src/gui/package.json`.
-2. Run `./build-package.sh` in a clean checkout.
-3. Push. GitHub Actions builds the package on an older Ubuntu, runs the tests, and installs it on current Ubuntu releases, where it makes a backup and restores a file.
-4. Download the package from that run and attach it to a new GitHub release. Do not attach a package built on your own computer: it may need newer libraries than other people have.
+2. Run `./build-package.sh` in a clean checkout, in a clean container of an older Ubuntu, not on your own computer: a package built with newer libraries does not install for people who have older ones.
+3. Install the result on current Ubuntu releases, make a backup and restore a file.
+4. Attach the package to a new GitHub release.
 
 ## Tests
 
