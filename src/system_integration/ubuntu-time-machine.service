@@ -1,14 +1,15 @@
 [Unit]
-Description=Ubuntu Time Machine Backup Service
-After=network.target
-StartLimitIntervalSec=0
+Description=Ubuntu Time Machine automatic backups
 
 [Service]
-Type=simple
-Restart=always
-RestartSec=1
-User=root
-ExecStart=/usr/bin/utm-core --daemon --config /etc/ubuntu-time-machine/daemon.conf
+ExecStart=/usr/bin/utm-core daemon
+Restart=on-failure
+RestartSec=30
+# Stay out of the way of whatever the user is doing.
+Nice=15
+IOSchedulingClass=idle
+# Time to put away an unfinished backup, so that the next one can continue it.
+TimeoutStopSec=60
 
 [Install]
-WantedBy=multi-user.target 
+WantedBy=default.target

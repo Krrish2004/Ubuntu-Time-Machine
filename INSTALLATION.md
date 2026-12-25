@@ -1,149 +1,40 @@
-# Ubuntu Time Machine Installation Guide
+# Installing Ubuntu Time Machine
 
-This document provides instructions for installing, configuring, and troubleshooting Ubuntu Time Machine.
+Needs Ubuntu 22.04 or newer.
 
-## System Requirements
+## Upgrading from version 2.0: do this first
 
-- Ubuntu 20.04 or later (also compatible with Debian-based distributions)
-- At least 100MB of free disk space for the application
-- Additional free space for backups (dependent on data size)
-- Node.js 14.0 or later
-- Systemd
-
-## Installation Methods
-
-### Method 1: Installing the Debian Package
-
-1. Download the latest `.deb` package from our releases page
-2. Install the package with:
-   ```bash
-   sudo dpkg -i ubuntu-time-machine_2.0.0_amd64.deb
-   ```
-3. If there are dependency issues, resolve them with:
-   ```bash
-   sudo apt-get install -f
-   ```
-
-### Method 2: Building from Source
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/ubuntutimemachine/ubuntu-time-machine.git
-   cd ubuntu-time-machine
-   ```
-
-2. Run the package build script:
-   ```bash
-   ./build-package.sh
-   ```
-
-3. Install the generated package from the `release` directory:
-   ```bash
-   sudo dpkg -i release/ubuntu-time-machine_2.0.0_amd64.deb
-   ```
-
-## Post-Installation Configuration
-
-### Application Configuration
-
-1. The main configuration file is located at `/etc/ubuntu-time-machine/daemon.conf`
-2. Edit this file to customize backup intervals, compression levels, and other settings:
-   ```bash
-   sudo nano /etc/ubuntu-time-machine/daemon.conf
-   ```
-
-### Starting the Backup Service
-
-The backup service is installed but not automatically started to allow for configuration first. To start the service:
+The removal script of version 2.0 ends every process with "ubuntu-time-machine" in its command, including the `apt` that is upgrading it. Take that line out before upgrading or removing it:
 
 ```bash
-sudo systemctl start ubuntu-time-machine.service
+sudo sed -i '/pkill/d' /var/lib/dpkg/info/ubuntu-time-machine.prerm
 ```
 
-To enable the service to start on boot:
+If an upgrade was already cut off, run the command above, then install the package again.
+
+## Install
+
+Build the package as described in [PACKAGING.md](PACKAGING.md), then:
 
 ```bash
-sudo systemctl enable ubuntu-time-machine.service
+sudo apt install ./out/ubuntu-time-machine_2.1.0_amd64.deb
 ```
 
-## Using Ubuntu Time Machine
+Scheduled backups start at your next login. To start them now, save a profile with a schedule in the app, or run `utm-core service enable`.
 
-1. Launch the application from your applications menu or run `ubuntu-time-machine` from the terminal
-2. The GUI will guide you through setting up your first backup profile
-3. Configure your backup sources, destinations, and schedules
-
-## Uninstallation
-
-To uninstall Ubuntu Time Machine:
+## Remove
 
 ```bash
 sudo apt remove ubuntu-time-machine
 ```
 
-To completely remove all configuration files as well:
+Your backups, and your settings in `~/.config/ubuntu-time-machine`, are kept.
 
-```bash
-sudo apt purge ubuntu-time-machine
-```
+## If something is wrong
 
-## Troubleshooting
-
-### Common Issues
-
-#### The application doesn't start
-
-1. Check if Node.js is installed:
-   ```bash
-   node --version
-   ```
-2. Verify the installation path:
-   ```bash
-   ls -la /usr/bin/ubuntu-time-machine
-   ```
-3. Check application logs:
-   ```bash
-   cat /var/log/ubuntu-time-machine/gui.log
-   ```
-
-#### Backup service is not running
-
-1. Check the service status:
-   ```bash
-   sudo systemctl status ubuntu-time-machine.service
-   ```
-2. Look for errors in the service log:
-   ```bash
-   sudo journalctl -u ubuntu-time-machine.service
-   ```
-3. Verify daemon configuration:
-   ```bash
-   cat /etc/ubuntu-time-machine/daemon.conf
-   ```
-
-#### Permission issues
-
-1. Check directory permissions:
-   ```bash
-   ls -la /var/lib/ubuntu-time-machine
-   ls -la /etc/ubuntu-time-machine
-   ```
-2. Ensure the backup destination is writable by the service
-
-## Support
-
-If you encounter issues not covered by this guide, please:
-
-1. Check our [GitHub issues](https://github.com/ubuntutimemachine/ubuntu-time-machine/issues)
-2. Submit a new issue with detailed information about your problem
-3. Contact our support team at support@ubuntutimemachine.org
-
-## For Package Maintainers
-
-If you're maintaining this package for a distribution:
-
-1. The main executables are installed to `/usr/bin/`
-2. Configuration files are in `/etc/ubuntu-time-machine/`
-3. Library files are in `/usr/lib/`
-4. Application data is in `/usr/share/ubuntu-time-machine/`
-5. Log files are stored in `/var/log/ubuntu-time-machine/`
-6. The systemd service file is installed to `/usr/lib/systemd/system/` 
+| Problem | Try |
+|---|---|
+| Scheduled backups do not run | `utm-core status` tells why; `utm-core service status` shows whether the service runs |
+| Some files were not backed up | `~/.config/ubuntu-time-machine/logs/utm.log` lists them |
+| "A different backup disk is connected" after you replaced the disk | In the profile, choose **I replaced the disk** |
+| The app does not open | Run `ubuntu-time-machine` in a terminal to see the message |

@@ -1,202 +1,86 @@
 /**
  * @file backup_engine.hpp
- * @brief Main header for the Ubuntu Time Machine backup engine
- * @author Ubuntu Time Machine Team
- * @copyright Copyright (c) 2024, GPLv3
+ * @brief Creates, verifies and prunes snapshots
+ *
+ * A backup is written to a ".inprogress" folder and renamed when complete, so a
+ * snapshot that is listed is always whole. Unchanged files are hard links to the
+ * previous snapshot. An interrupted backup is kept and used as an additional link
+ * source, so the next run continues where it stopped.
  */
-
 #pragma once
 
-#include <string>
-#include <vector>
-#include <memory>
-#include <functional>
-#include <filesystem>
-#include <chrono>
-#include <optional>
-#include <mutex>
-#include <thread>
+#include "utm/config.hpp"
+#include "utm/store.hpp"
+
 #include <atomic>
-#include <condition_variable>
+#include <functional>
 
 namespace utm {
 
-/**
- * @brief Status of a backup operation
- */
-enum class BackupStatus {
-    IDLE,
-    SCANNING,
-    BACKING_UP,
-    VERIFYING,
-    COMPLETED,
-    FAILED,
-    CANCELLED
+struct Progress {
+    std::string phase;           ///< scanning | copying | verifying | restoring
+    std::string currentFile;
+    std::int64_t files = 0, totalFiles = 0;
+    std::int64_t bytes = 0, totalBytes = 0;
+};
+void to_json(Json& j, const Progress& p);
+using ProgressFn = std::function<void(const Progress&)>;
+
+/// Collects per-file problems that do not stop the whole operation.
+struct Problems {
+    std::int64_t count = 0;
+    std::vector<std::string> messages; ///< The first 200
+    void add(const std::string& m);
 };
 
-/**
- * @brief Configuration for a backup operation
- */
-struct BackupConfig {
-    std::vector<std::filesystem::path> sourcePaths;       ///< Paths to backup
-    std::filesystem::path destinationPath;               ///< Destination path
-    std::vector<std::string> excludePatterns;            ///< Patterns to exclude
-    bool useCompression = false;                         ///< Whether to use compression
-    std::optional<std::string> encryptionKey;            ///< Optional encryption key
-    bool verifyBackup = true;                            ///< Whether to verify backup
-    bool useHardLinks = true;                            ///< Whether to use hard links for deduplication
-    int compressionLevel = 6;                            ///< Compression level (0-9)
-    int threadCount = 0;                                 ///< Thread count (0 = auto)
-};
-
-/**
- * @brief Statistics about a backup operation
- */
-struct BackupStats {
-    size_t totalFiles = 0;                               ///< Total files processed
-    size_t totalDirectories = 0;                         ///< Total directories processed
-    size_t totalSize = 0;                                ///< Total size in bytes
-    size_t processedFiles = 0;                           ///< Files processed so far
-    size_t processedSize = 0;                            ///< Size processed so far
-    size_t newFiles = 0;                                 ///< New files in this backup
-    size_t modifiedFiles = 0;                            ///< Modified files in this backup
-    size_t unchangedFiles = 0;                           ///< Unchanged files in this backup
-    size_t skippedFiles = 0;                             ///< Skipped files
-    std::chrono::system_clock::time_point startTime;     ///< Start time
-    std::optional<std::chrono::system_clock::time_point> endTime; ///< End time
-    double compressionRatio = 1.0;                       ///< Compression ratio achieved
-    size_t dedupSavings = 0;                             ///< Storage saved by deduplication
-};
-
-/**
- * @brief Callback type for progress updates during backup
- */
-using ProgressCallback = std::function<void(BackupStatus status, const BackupStats& stats)>;
-
-/**
- * @brief Main backup engine class responsible for backup operations
- */
-class BackupEngine {
+/// Decides what is left out of a backup.
+class Excluder {
 public:
-    /**
-     * @brief Constructor
-     */
-    BackupEngine();
-
-    /**
-     * @brief Destructor
-     */
-    ~BackupEngine();
-
-    /**
-     * @brief Initializes the backup engine
-     * @param metadataPath Path to store metadata
-     * @return true if initialization succeeded, false otherwise
-     */
-    bool initialize(const std::filesystem::path& metadataPath);
-
-    /**
-     * @brief Starts a backup operation
-     * @param config Backup configuration
-     * @param progressCallback Callback for progress updates
-     * @return true if backup started successfully, false otherwise
-     */
-    bool startBackup(const BackupConfig& config, ProgressCallback progressCallback);
-
-    /**
-     * @brief Cancels the current backup operation
-     * @return true if cancellation succeeded, false otherwise
-     */
-    bool cancelBackup();
-
-    /**
-     * @brief Gets the current backup status
-     * @return Current backup status
-     */
-    BackupStatus getStatus() const;
-
-    /**
-     * @brief Gets the current backup statistics
-     * @return Current backup statistics
-     */
-    BackupStats getStats() const;
-
-    /**
-     * @brief Lists available backups
-     * @param destination Backup destination path
-     * @return Vector of backup timestamps
-     */
-    std::vector<std::chrono::system_clock::time_point> listBackups(
-        const std::filesystem::path& destination) const;
-
-    /**
-     * @brief Removes old backups according to retention policy
-     * @param destination Backup destination path
-     * @param keepDaily Number of daily backups to keep
-     * @param keepWeekly Number of weekly backups to keep
-     * @param keepMonthly Number of monthly backups to keep
-     * @return true if pruning succeeded, false otherwise
-     */
-    bool pruneBackups(
-        const std::filesystem::path& destination,
-        int keepDaily,
-        int keepWeekly,
-        int keepMonthly);
+    Excluder(const Profile& p);
+    /// st is the lstat() result of path.
+    bool excluded(const std::string& path, const struct stat& st) const;
+    static bool hasExcludeAttribute(const std::string& path);
+    static void setExcludeAttribute(const std::string& path, bool exclude);
 
 private:
-    class Impl;
-    std::unique_ptr<Impl> pImpl;
+    std::vector<std::string> patterns_;
+    std::string storeRoot_;
+    bool standard_;
 };
 
-/**
- * @brief Class for restoring files from backups
- */
-class RestoreEngine {
+/// Exclusive right to run a backup for a profile; also publishes its progress.
+class RunLock {
 public:
-    /**
-     * @brief Constructor
-     */
-    RestoreEngine();
+    RunLock(const Config& config, const std::string& profileId);
+    ~RunLock();
+    void publish(const Json& status);
+    bool cancelRequested() const;
 
-    /**
-     * @brief Destructor
-     */
-    ~RestoreEngine();
-
-    /**
-     * @brief Initialize the restore engine
-     * @param backupPath Path to the backup
-     * @return true if initialization succeeded, false otherwise
-     */
-    bool initialize(const std::filesystem::path& backupPath);
-
-    /**
-     * @brief Restore files from a backup
-     * @param sourcePaths Paths within the backup to restore
-     * @param destinationPath Destination to restore to
-     * @param timestamp Timestamp of the backup to restore from
-     * @param progressCallback Callback for progress updates
-     * @return true if restore succeeded, false otherwise
-     */
-    bool restore(
-        const std::vector<std::filesystem::path>& sourcePaths,
-        const std::filesystem::path& destinationPath,
-        const std::chrono::system_clock::time_point& timestamp,
-        ProgressCallback progressCallback);
-
-    /**
-     * @brief List files in a backup
-     * @param path Path within the backup
-     * @param timestamp Timestamp of the backup
-     * @return Vector of files in the backup
-     */
-    std::vector<std::filesystem::path> listFiles(
-        const std::filesystem::path& path,
-        const std::chrono::system_clock::time_point& timestamp);
+    static bool isRunning(const Config& config, const std::string& profileId);
+    static Json status(const Config& config, const std::string& profileId); ///< null when not running
+    static bool requestCancel(const Config& config, const std::string& profileId);
 
 private:
-    class Impl;
-    std::unique_ptr<Impl> pImpl;
+    std::string status_, cancel_;
+    Fd fd_;
 };
 
-} // namespace utm 
+struct BackupOptions {
+    bool full = false;    ///< Copy everything again instead of linking unchanged files
+    bool dryRun = false;  ///< Only count
+};
+
+extern std::atomic<bool> g_stop; ///< Set by SIGINT/SIGTERM
+
+/// Runs a backup to completion. Returns its info; "status" is "success" or "partial"
+/// (some files could not be read). Throws Error or Cancelled when there is no new snapshot.
+Json runBackup(Config& config, const Profile& profile, const BackupOptions& options, const ProgressFn& onProgress);
+
+/// Compares every stored file with its checksum. Returns {files, bytes, damaged[]}.
+/// Damage makes the next backup re-check everything it would otherwise link.
+Json verifySnapshot(const Store& store, const Snapshot& snapshot, const ProgressFn& onProgress);
+
+/// Applies the retention policy; returns the names of the deleted snapshots.
+std::vector<std::string> prune(Store& store, const Retention& retention, bool dryRun);
+
+} // namespace utm

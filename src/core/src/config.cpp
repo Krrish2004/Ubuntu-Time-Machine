@@ -1,515 +1,361 @@
-#include <utm/config.hpp>
-#include <utm/system_utils.hpp>
-#include <utm/logging.hpp>
+#include "utm/config.hpp"
+#include "utm/logging.hpp"
+#include "utm/util.hpp"
 
-#include <fstream>
-#include <sstream>
-#include <vector>
 #include <algorithm>
-#include <mutex>
-#include <boost/property_tree/ptree.hpp>
-#include <boost/property_tree/json_parser.hpp>
-#include <boost/uuid/uuid.hpp>
-#include <boost/uuid/uuid_generators.hpp>
-#include <boost/uuid/uuid_io.hpp>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <pwd.h>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
 
 namespace utm {
-
-// Define the implementation class
-class Config::Impl {
-public:
-    Impl() : initialized(false) {}
-
-    ~Impl() {
-        if (initialized) {
-            // Save any unsaved changes when shutting down
-            try {
-                saveConfig();
-            } catch (const std::exception& e) {
-                // Just log and continue, don't throw from destructor
-                UTM_ERROR("Failed to save config during shutdown: {}", e.what());
-            }
-        }
-    }
-
-    bool initialize(const std::filesystem::path& configDir) {
-        std::lock_guard<std::mutex> lock(configMutex);
-        
-        if (initialized) {
-            return true;
-        }
-
-        try {
-            this->configDir = configDir;
-            this->configFile = configDir / "config.json";
-            this->profilesDir = configDir / "profiles";
-
-            // Create directories if they don't exist
-            std::filesystem::create_directories(configDir);
-            std::filesystem::create_directories(profilesDir);
-
-            UTM_INFO("Initializing configuration in {}", configDir.string());
-
-            // Load existing config or create default
-            if (std::filesystem::exists(configFile)) {
-                UTM_INFO("Loading existing configuration from {}", configFile.string());
-                if (!loadConfig()) {
-                    UTM_ERROR("Failed to load existing configuration, creating default");
-                    if (!createDefaultConfig()) {
-                        UTM_ERROR("Failed to create default configuration");
-                        return false;
-                    }
-                }
-            } else {
-                UTM_INFO("No existing configuration found, creating default");
-                if (!createDefaultConfig()) {
-                    UTM_ERROR("Failed to create default configuration");
-                    return false;
-                }
-            }
-
-            // Load profiles
-            loadProfiles();
-
-            initialized = true;
-            UTM_INFO("Configuration initialized successfully");
-            return true;
-        } catch (const std::exception& e) {
-            UTM_ERROR("Failed to initialize configuration: {}", e.what());
-            return false;
-        }
-    }
-
-    bool createDefaultConfig() {
-        try {
-            // Create default application config
-            appConfig = {};
-            appConfig.logDirectory = configDir / "logs";
-            appConfig.logLevel = LogLevel::INFO;
-            appConfig.defaultLanguage = "en";
-            appConfig.checkUpdates = true;
-            appConfig.darkTheme = false;
-            appConfig.minimizeToTray = true;
-            appConfig.showNotifications = true;
-            appConfig.startMinimized = false;
-            appConfig.autoStart = false;
-            appConfig.limitCpuUsage = true;
-            appConfig.maxCpuPercentage = 50;
-            appConfig.pauseOnBattery = true;
-            appConfig.pauseOnMeteredConnection = true;
-            appConfig.maxLogSize = 10 * 1024 * 1024;
-            appConfig.maxLogFiles = 5;
-
-            // Save the default config
-            return saveConfig();
-        } catch (const std::exception& e) {
-            UTM_ERROR("Failed to create default configuration: {}", e.what());
-            return false;
-        }
-    }
-
-    bool loadConfig() {
-        try {
-            boost::property_tree::ptree root;
-            boost::property_tree::read_json(configFile.string(), root);
-
-            // Load application config
-            if (auto appNode = root.get_child_optional("application")) {
-                appConfig.logDirectory = appNode->get<std::string>("logDirectory", (configDir / "logs").string());
-                appConfig.logLevel = stringToLogLevel(appNode->get<std::string>("logLevel", "INFO"));
-                appConfig.defaultLanguage = appNode->get<std::string>("defaultLanguage", "en");
-                appConfig.checkUpdates = appNode->get<bool>("checkUpdates", true);
-                appConfig.darkTheme = appNode->get<bool>("darkTheme", false);
-                appConfig.minimizeToTray = appNode->get<bool>("minimizeToTray", true);
-                appConfig.showNotifications = appNode->get<bool>("showNotifications", true);
-                appConfig.startMinimized = appNode->get<bool>("startMinimized", false);
-                appConfig.autoStart = appNode->get<bool>("autoStart", false);
-                appConfig.limitCpuUsage = appNode->get<bool>("limitCpuUsage", true);
-                appConfig.maxCpuPercentage = appNode->get<int>("maxCpuPercentage", 50);
-                appConfig.pauseOnBattery = appNode->get<bool>("pauseOnBattery", true);
-                appConfig.pauseOnMeteredConnection = appNode->get<bool>("pauseOnMeteredConnection", true);
-                appConfig.maxLogSize = appNode->get<size_t>("maxLogSize", 10 * 1024 * 1024);
-                appConfig.maxLogFiles = appNode->get<int>("maxLogFiles", 5);
-            } else {
-                UTM_WARNING("No application configuration found, using defaults");
-                appConfig = {};
-                appConfig.logDirectory = configDir / "logs";
-                appConfig.logLevel = LogLevel::INFO;
-                appConfig.defaultLanguage = "en";
-            }
-
-            UTM_INFO("Configuration loaded successfully");
-            return true;
-        } catch (const std::exception& e) {
-            UTM_ERROR("Failed to load configuration: {}", e.what());
-            return false;
-        }
-    }
-
-    bool saveConfig() {
-        try {
-            boost::property_tree::ptree root;
-            boost::property_tree::ptree appNode;
-
-            // Application config
-            appNode.put("logDirectory", appConfig.logDirectory.string());
-            appNode.put("logLevel", logLevelToString(appConfig.logLevel));
-            appNode.put("defaultLanguage", appConfig.defaultLanguage);
-            appNode.put("checkUpdates", appConfig.checkUpdates);
-            appNode.put("darkTheme", appConfig.darkTheme);
-            appNode.put("minimizeToTray", appConfig.minimizeToTray);
-            appNode.put("showNotifications", appConfig.showNotifications);
-            appNode.put("startMinimized", appConfig.startMinimized);
-            appNode.put("autoStart", appConfig.autoStart);
-            appNode.put("limitCpuUsage", appConfig.limitCpuUsage);
-            appNode.put("maxCpuPercentage", appConfig.maxCpuPercentage);
-            appNode.put("pauseOnBattery", appConfig.pauseOnBattery);
-            appNode.put("pauseOnMeteredConnection", appConfig.pauseOnMeteredConnection);
-            appNode.put("maxLogSize", appConfig.maxLogSize);
-            appNode.put("maxLogFiles", appConfig.maxLogFiles);
-
-            root.put_child("application", appNode);
-
-            // Create the config directory if it doesn't exist
-            std::filesystem::create_directories(configDir);
-
-            // Write the configuration to file
-            boost::property_tree::write_json(configFile.string(), root);
-            
-            UTM_INFO("Configuration saved successfully to {}", configFile.string());
-            return true;
-        } catch (const std::exception& e) {
-            UTM_ERROR("Failed to save configuration: {}", e.what());
-            return false;
-        }
-    }
-
-    void loadProfiles() {
-        try {
-            profiles.clear();
-            
-            if (!std::filesystem::exists(profilesDir)) {
-                std::filesystem::create_directories(profilesDir);
-                UTM_INFO("Created profiles directory at {}", profilesDir.string());
-                return;
-            }
-
-            // Iterate through profile directory and load all profiles
-            for (const auto& entry : std::filesystem::directory_iterator(profilesDir)) {
-                if (entry.is_regular_file() && entry.path().extension() == ".json") {
-                    std::string profileId = entry.path().stem().string();
-                    
-                    auto profile = loadProfile(profileId);
-                    if (profile) {
-                        profiles.push_back(*profile);
-                        UTM_INFO("Loaded profile: {}", profileId);
-                    } else {
-                        UTM_ERROR("Failed to load profile: {}", profileId);
-                    }
-                }
-            }
-
-            UTM_INFO("Loaded {} backup profiles", profiles.size());
-        } catch (const std::exception& e) {
-            UTM_ERROR("Failed to load profiles: {}", e.what());
-        }
-    }
-
-    std::optional<BackupProfile> loadProfile(const std::string& profileId) {
-        try {
-            std::filesystem::path profilePath = profilesDir / (profileId + ".json");
-            
-            if (!std::filesystem::exists(profilePath)) {
-                UTM_ERROR("Profile does not exist: {}", profileId);
-                return std::nullopt;
-            }
-            
-            boost::property_tree::ptree root;
-            boost::property_tree::read_json(profilePath.string(), root);
-            
-            BackupProfile profile;
-            profile.name = root.get<std::string>("name", "");
-            
-            // Source paths
-            if (auto pathsNode = root.get_child_optional("sourcePaths")) {
-                for (const auto& pathNode : *pathsNode) {
-                    profile.sourcePaths.push_back(pathNode.second.get_value<std::string>());
-                }
-            }
-            
-            profile.destinationPath = root.get<std::string>("destinationPath", "");
-            
-            // Exclude patterns
-            if (auto patternsNode = root.get_child_optional("excludePatterns")) {
-                for (const auto& patternNode : *patternsNode) {
-                    profile.excludePatterns.push_back(patternNode.second.get_value<std::string>());
-                }
-            }
-            
-            profile.useCompression = root.get<bool>("useCompression", false);
-            profile.compressionLevel = root.get<int>("compressionLevel", 6);
-            profile.useEncryption = root.get<bool>("useEncryption", false);
-            profile.encryptionMethod = root.get<std::string>("encryptionMethod", "");
-            profile.verifyBackup = root.get<bool>("verifyBackup", true);
-            profile.useHardLinks = root.get<bool>("useHardLinks", true);
-            profile.threadCount = root.get<int>("threadCount", 0);
-            
-            // Schedule
-            if (auto scheduleNode = root.get_child_optional("schedule")) {
-                std::string typeStr = scheduleNode->get<std::string>("type", "DAILY");
-                if (typeStr == "HOURLY") profile.schedule.type = ScheduleType::HOURLY;
-                else if (typeStr == "DAILY") profile.schedule.type = ScheduleType::DAILY;
-                else if (typeStr == "WEEKLY") profile.schedule.type = ScheduleType::WEEKLY;
-                else if (typeStr == "MONTHLY") profile.schedule.type = ScheduleType::MONTHLY;
-                else if (typeStr == "CUSTOM") profile.schedule.type = ScheduleType::CUSTOM;
-                
-                // Schedule interval in hours
-                profile.schedule.interval = std::chrono::hours(scheduleNode->get<int>("intervalHours", 24));
-                profile.schedule.dayOfWeek = scheduleNode->get<int>("dayOfWeek", 1);
-                profile.schedule.dayOfMonth = scheduleNode->get<int>("dayOfMonth", 1);
-                profile.schedule.enabled = scheduleNode->get<bool>("enabled", true);
-                
-                // Start time is stored as a string in ISO format
-                std::string startTimeStr = scheduleNode->get<std::string>("startTime", "");
-                if (!startTimeStr.empty()) {
-                    // Convert startTimeStr to time_point - this is simplified
-                    // A real implementation would parse the ISO string properly
-                    profile.schedule.startTime = std::chrono::system_clock::now();
-                }
-            }
-            
-            // Retention policy
-            if (auto retentionNode = root.get_child_optional("retention")) {
-                profile.retention.keepDaily = retentionNode->get<int>("keepDaily", 7);
-                profile.retention.keepWeekly = retentionNode->get<int>("keepWeekly", 4);
-                profile.retention.keepMonthly = retentionNode->get<int>("keepMonthly", 12);
-                profile.retention.keepYearly = retentionNode->get<int>("keepYearly", 5);
-                profile.retention.autoDelete = retentionNode->get<bool>("autoDelete", true);
-            }
-            
-            return profile;
-        } catch (const std::exception& e) {
-            UTM_ERROR("Failed to load profile {}: {}", profileId, e.what());
-            return std::nullopt;
-        }
-    }
-
-    bool saveProfile(const BackupProfile& profile) {
-        try {
-            std::string profileId = profile.name;
-            
-            // Replace spaces and special characters
-            std::replace(profileId.begin(), profileId.end(), ' ', '_');
-            profileId.erase(std::remove_if(profileId.begin(), profileId.end(), 
-                [](char c) { return !std::isalnum(c) && c != '_' && c != '-'; }), profileId.end());
-                
-            std::filesystem::path profilePath = profilesDir / (profileId + ".json");
-            
-            boost::property_tree::ptree root;
-            root.put("name", profile.name);
-            
-            // Source paths
-            boost::property_tree::ptree pathsNode;
-            for (const auto& path : profile.sourcePaths) {
-                boost::property_tree::ptree pathNode;
-                pathNode.put("", path.string());
-                pathsNode.push_back(std::make_pair("", pathNode));
-            }
-            root.put_child("sourcePaths", pathsNode);
-            
-            root.put("destinationPath", profile.destinationPath.string());
-            
-            // Exclude patterns
-            boost::property_tree::ptree patternsNode;
-            for (const auto& pattern : profile.excludePatterns) {
-                boost::property_tree::ptree patternNode;
-                patternNode.put("", pattern);
-                patternsNode.push_back(std::make_pair("", patternNode));
-            }
-            root.put_child("excludePatterns", patternsNode);
-            
-            root.put("useCompression", profile.useCompression);
-            root.put("compressionLevel", profile.compressionLevel);
-            root.put("useEncryption", profile.useEncryption);
-            root.put("encryptionMethod", profile.encryptionMethod);
-            root.put("verifyBackup", profile.verifyBackup);
-            root.put("useHardLinks", profile.useHardLinks);
-            root.put("threadCount", profile.threadCount);
-            
-            // Schedule
-            boost::property_tree::ptree scheduleNode;
-            
-            std::string typeStr;
-            switch (profile.schedule.type) {
-                case ScheduleType::HOURLY: typeStr = "HOURLY"; break;
-                case ScheduleType::DAILY: typeStr = "DAILY"; break;
-                case ScheduleType::WEEKLY: typeStr = "WEEKLY"; break;
-                case ScheduleType::MONTHLY: typeStr = "MONTHLY"; break;
-                case ScheduleType::CUSTOM: typeStr = "CUSTOM"; break;
-                default: typeStr = "DAILY";
-            }
-            scheduleNode.put("type", typeStr);
-            
-            // Store interval in hours
-            scheduleNode.put("intervalHours", profile.schedule.interval.count());
-            scheduleNode.put("dayOfWeek", profile.schedule.dayOfWeek);
-            scheduleNode.put("dayOfMonth", profile.schedule.dayOfMonth);
-            scheduleNode.put("enabled", profile.schedule.enabled);
-            
-            // This is simplified - a real implementation would format the time properly
-            scheduleNode.put("startTime", "2023-01-01T00:00:00Z");
-            
-            root.put_child("schedule", scheduleNode);
-            
-            // Retention policy
-            boost::property_tree::ptree retentionNode;
-            retentionNode.put("keepDaily", profile.retention.keepDaily);
-            retentionNode.put("keepWeekly", profile.retention.keepWeekly);
-            retentionNode.put("keepMonthly", profile.retention.keepMonthly);
-            retentionNode.put("keepYearly", profile.retention.keepYearly);
-            retentionNode.put("autoDelete", profile.retention.autoDelete);
-            
-            root.put_child("retention", retentionNode);
-            
-            // Create profiles directory if it doesn't exist
-            std::filesystem::create_directories(profilesDir);
-            
-            // Write to file
-            boost::property_tree::write_json(profilePath.string(), root);
-            
-            // Update the profiles vector
-            auto it = std::find_if(profiles.begin(), profiles.end(),
-                [&profileId](const BackupProfile& p) { return p.name == profileId; });
-                
-            if (it != profiles.end()) {
-                *it = profile;
-            } else {
-                profiles.push_back(profile);
-            }
-            
-            UTM_INFO("Saved profile: {}", profileId);
-            return true;
-        } catch (const std::exception& e) {
-            UTM_ERROR("Failed to save profile: {}", e.what());
-            return false;
-        }
-    }
-
-    bool deleteProfile(const std::string& profileId) {
-        try {
-            std::filesystem::path profilePath = profilesDir / (profileId + ".json");
-            
-            if (!std::filesystem::exists(profilePath)) {
-                UTM_ERROR("Profile does not exist: {}", profileId);
-                return false;
-            }
-            
-            std::filesystem::remove(profilePath);
-            
-            // Update the profiles vector
-            profiles.erase(std::remove_if(profiles.begin(), profiles.end(),
-                [&profileId](const BackupProfile& p) { return p.name == profileId; }),
-                profiles.end());
-                
-            UTM_INFO("Deleted profile: {}", profileId);
-            return true;
-        } catch (const std::exception& e) {
-            UTM_ERROR("Failed to delete profile: {}", e.what());
-            return false;
-        }
-    }
-
-    std::vector<BackupProfile> getAllBackupProfiles() const {
-        return profiles;
-    }
-
-    std::optional<BackupProfile> getBackupProfile(const std::string& profileId) const {
-        auto it = std::find_if(profiles.begin(), profiles.end(),
-            [&profileId](const BackupProfile& profile) {
-                return profile.name == profileId;
-            });
-            
-        if (it != profiles.end()) {
-            return *it;
-        }
-        
-        return std::nullopt;
-    }
-
-    const ApplicationConfig& getApplicationConfig() const {
-        return appConfig;
-    }
-
-    void setApplicationConfig(const ApplicationConfig& config) {
-        appConfig = config;
-        saveConfig();
-    }
-
-private:
-    bool initialized;
-    std::filesystem::path configDir;
-    std::filesystem::path configFile;
-    std::filesystem::path profilesDir;
-    std::vector<BackupProfile> profiles;
-    ApplicationConfig appConfig;
-    std::mutex configMutex;
-};
-
-// Static singleton instance
 namespace {
-    std::unique_ptr<Config> configInstance;
-    std::once_flag initFlag;
 
-    void createConfigInstance() {
-        configInstance = Config::create();
+// v2.0 wrote every scalar as a JSON string ("true", "6"), so reads are lenient.
+bool getBool(const Json& j, const char* key, bool def) {
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def;
+    if (it->is_boolean()) return it->get<bool>();
+    if (it->is_string()) return it->get<std::string>() == "true";
+    throw Error(std::string("'") + key + "' must be true or false");
+}
+
+int getInt(const Json& j, const char* key, int def, int lo, int hi) {
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def;
+    long v = 0;
+    if (it->is_number()) {
+        v = it->get<long>();
+    } else if (it->is_string()) {
+        char* end = nullptr;
+        const std::string s = it->get<std::string>();
+        v = std::strtol(s.c_str(), &end, 10);
+        if (s.empty() || *end) throw Error(std::string("'") + key + "' must be a number");
+    } else {
+        throw Error(std::string("'") + key + "' must be a number");
+    }
+    if (v < lo || v > hi)
+        throw Error(std::string("'") + key + "' must be between " + std::to_string(lo) + " and " + std::to_string(hi));
+    return static_cast<int>(v);
+}
+
+std::string getStr(const Json& j, const char* key, const std::string& def = "") {
+    auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return def;
+    if (!it->is_string()) throw Error(std::string("'") + key + "' must be text");
+    return it->get<std::string>();
+}
+
+std::vector<std::string> getList(const Json& j, const char* key) {
+    std::vector<std::string> out;
+    auto it = j.find(key);
+    if (it == j.end() || !it->is_array()) return out; // v2.0 wrote empty lists as ""
+    for (const auto& v : *it) {
+        if (!v.is_string()) throw Error(std::string("'") + key + "' must be a list of text values");
+        if (!v.get<std::string>().empty()) out.push_back(v.get<std::string>());
+    }
+    return out;
+}
+
+const Json& child(const Json& j, const char* key) {
+    static const Json empty = Json::object();
+    auto it = j.find(key);
+    return it != j.end() && it->is_object() ? *it : empty;
+}
+
+const char* frequencyName(Frequency f) {
+    switch (f) {
+        case Frequency::Hourly: return "hourly";
+        case Frequency::Daily: return "daily";
+        case Frequency::Weekly: return "weekly";
+        case Frequency::Monthly: return "monthly";
+    }
+    return "hourly";
+}
+
+Frequency parseFrequency(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (s == "hourly") return Frequency::Hourly;
+    if (s == "daily" || s == "custom") return Frequency::Daily;
+    if (s == "weekly") return Frequency::Weekly;
+    if (s == "monthly") return Frequency::Monthly;
+    throw Error("Unknown schedule frequency: " + s);
+}
+
+std::string slug(const std::string& name) {
+    std::string out;
+    for (unsigned char c : name) {
+        if (c < 128 && std::isalnum(c)) out += static_cast<char>(std::tolower(c));
+        else if (!out.empty() && out.back() != '-') out += '-';
+    }
+    while (!out.empty() && out.back() == '-') out.pop_back();
+    return out.empty() ? "profile" : out.substr(0, 40);
+}
+
+} // namespace
+
+bool isValidId(const std::string& id) {
+    return !id.empty() && id.size() <= 64 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
+        return c < 128 && (std::isalnum(c) || c == '-' || c == '_');
+    });
+}
+
+void to_json(Json& j, const Profile& p) {
+    char time[8];
+    std::snprintf(time, sizeof time, "%02d:%02d", p.schedule.hour % 100, p.schedule.minute % 100);
+    j = Json{{"id", p.id},
+             {"name", p.name},
+             {"sourcePaths", p.sourcePaths},
+             {"destinationPath", p.destinationPath},
+             {"excludePatterns", p.excludePatterns},
+             {"useStandardExclusions", p.useStandardExclusions},
+             {"compressionLevel", p.compressionLevel},
+             {"encryptionEnabled", p.encryptionEnabled},
+             {"verifyAfterBackup", p.verifyAfterBackup},
+             {"schedule",
+              {{"enabled", p.schedule.enabled},
+               {"frequency", frequencyName(p.schedule.frequency)},
+               {"time", time},
+               {"dayOfWeek", p.schedule.dayOfWeek},
+               {"dayOfMonth", p.schedule.dayOfMonth}}},
+             {"retention",
+              {{"autoDelete", p.retention.autoDelete},
+               {"keepHourly", p.retention.keepHourly},
+               {"keepDaily", p.retention.keepDaily},
+               {"keepWeekly", p.retention.keepWeekly},
+               {"keepMonthly", p.retention.keepMonthly},
+               {"keepYearly", p.retention.keepYearly}}}};
+}
+
+Profile profileFromJson(const Json& j) {
+    if (!j.is_object()) throw Error("Profile must be a JSON object");
+    Profile p;
+    p.id = getStr(j, "id");
+    if (!p.id.empty() && !isValidId(p.id)) throw Error("Invalid profile id: " + p.id);
+    p.name = getStr(j, "name");
+    if (p.name.empty()) throw Error("The profile needs a name");
+
+    for (const auto& s : getList(j, "sourcePaths")) p.sourcePaths.push_back(normalizePath(s));
+    if (p.sourcePaths.empty()) throw Error("Choose at least one folder to back up");
+    // A source inside another source would be backed up twice.
+    std::sort(p.sourcePaths.begin(), p.sourcePaths.end());
+    std::vector<std::string> roots;
+    for (const auto& s : p.sourcePaths) {
+        if (std::none_of(roots.begin(), roots.end(), [&](const std::string& r) { return isWithin(s, r); }))
+            roots.push_back(s);
+    }
+    p.sourcePaths = roots;
+
+    p.destinationPath = normalizePath(getStr(j, "destinationPath"));
+    for (const auto& s : p.sourcePaths)
+        if (p.destinationPath == s) throw Error("The backup destination must differ from the folder being backed up");
+
+    p.excludePatterns = getList(j, "excludePatterns");
+    p.useStandardExclusions = getBool(j, "useStandardExclusions", true);
+    p.compressionLevel = getInt(j, "compressionLevel", 0, 0, 9);
+    if (!getBool(j, "useCompression", true)) p.compressionLevel = 0; // v2.0
+    p.encryptionEnabled = getBool(j, "encryptionEnabled", getBool(j, "useEncryption", false));
+    p.verifyAfterBackup = getBool(j, "verifyAfterBackup", getBool(j, "verifyBackup", true));
+
+    const Json& s = child(j, "schedule");
+    p.schedule.enabled = getBool(s, "enabled", false);
+    p.schedule.frequency = parseFrequency(getStr(s, "frequency", getStr(s, "type", "hourly")));
+    p.schedule.dayOfWeek = getInt(s, "dayOfWeek", 0, 0, 6);
+    p.schedule.dayOfMonth = getInt(s, "dayOfMonth", 1, 1, 31);
+    const std::string time = getStr(s, "time", "02:00");
+    char extra = 0;
+    if (std::sscanf(time.c_str(), "%2d:%2d%c", &p.schedule.hour, &p.schedule.minute, &extra) != 2 ||
+        p.schedule.hour < 0 || p.schedule.hour > 23 || p.schedule.minute < 0 || p.schedule.minute > 59)
+        throw Error("Schedule time must look like 02:00");
+
+    const Json& r = child(j, "retention");
+    const Retention d;
+    p.retention.autoDelete = getBool(r, "autoDelete", d.autoDelete);
+    p.retention.keepHourly = getInt(r, "keepHourly", d.keepHourly, 0, 100000);
+    p.retention.keepDaily = getInt(r, "keepDaily", d.keepDaily, 0, 100000);
+    p.retention.keepWeekly = getInt(r, "keepWeekly", d.keepWeekly, 0, 100000);
+    p.retention.keepMonthly = getInt(r, "keepMonthly", d.keepMonthly, 0, 100000);
+    p.retention.keepYearly = getInt(r, "keepYearly", d.keepYearly, 0, 100000);
+    return p;
+}
+
+void to_json(Json& j, const Settings& s) {
+    j = Json{{"theme", s.theme},
+             {"startMinimized", s.startMinimized},
+             {"closeToTray", s.closeToTray},
+             {"showNotifications", s.showNotifications},
+             {"pauseOnBattery", s.pauseOnBattery},
+             {"minFreeSpaceMb", s.minFreeSpaceMb},
+             {"reminderDays", s.reminderDays}};
+}
+
+Settings settingsFromJson(const Json& j, Settings s) {
+    if (!j.is_object()) throw Error("Settings must be a JSON object");
+    s.theme = getStr(j, "theme", s.theme);
+    if (s.theme != "system" && s.theme != "light" && s.theme != "dark") throw Error("Unknown theme: " + s.theme);
+    s.startMinimized = getBool(j, "startMinimized", s.startMinimized);
+    s.closeToTray = getBool(j, "closeToTray", s.closeToTray);
+    s.showNotifications = getBool(j, "showNotifications", s.showNotifications);
+    s.pauseOnBattery = getBool(j, "pauseOnBattery", s.pauseOnBattery);
+    s.minFreeSpaceMb = getInt(j, "minFreeSpaceMb", s.minFreeSpaceMb, 0, 100000000);
+    s.reminderDays = getInt(j, "reminderDays", s.reminderDays, 0, 3650);
+    return s;
+}
+
+static std::string homeDirectory() {
+    if (const char* h = std::getenv("HOME"); h && *h) return h;
+    if (const passwd* pw = ::getpwuid(::getuid())) return pw->pw_dir;
+    throw Error("Cannot determine the home directory");
+}
+
+std::string Config::defaultDirectory() {
+    if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x == '/') return std::string(x) + "/ubuntu-time-machine";
+    return homeDirectory() + "/.config/ubuntu-time-machine";
+}
+
+Config::Config(std::string directory) : dir_(std::move(directory)) {
+    const bool fresh = !fs::exists(dir_ + "/profiles");
+    for (const char* sub : {"", "/profiles", "/state", "/keys", "/run"}) makeDirs(dir_ + sub);
+    if (fresh && dir_ == defaultDirectory()) importLegacyProfiles();
+}
+
+// v2.0 kept profiles in ~/.local/share/ubuntu-time-machine/ubuntu-time-machine/profiles.
+void Config::importLegacyProfiles() {
+    const char* x = std::getenv("XDG_DATA_HOME");
+    std::string old = (x && *x ? std::string(x) : homeDirectory() + "/.local/share") +
+                      "/ubuntu-time-machine/ubuntu-time-machine/profiles";
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(old, ec)) {
+        if (e.path().extension() != ".json") continue;
+        try {
+            Profile p = profileFromJson(Json::parse(readFile(e.path().string())));
+            p.id.clear();
+            saveProfile(p);
+            log::info("Imported profile '" + p.name + "' from version 2.0");
+        } catch (const std::exception& ex) {
+            log::warn("Could not import " + e.path().string() + ": " + ex.what());
+        }
     }
 }
 
-// Config implementation
-Config::Config() : pImpl(std::make_unique<Impl>()) {
+std::string Config::path(const std::string& sub, const std::string& id, const std::string& ext) const {
+    if (!isValidId(id)) throw Error("Invalid profile id: " + id);
+    return dir_ + "/" + sub + "/" + id + ext;
 }
 
-Config::~Config() = default;
+std::string Config::runPath(const std::string& id, const std::string& suffix) const { return path("run", id, suffix); }
 
-std::unique_ptr<Config> Config::create() {
-    return std::unique_ptr<Config>(new Config());
+std::vector<Profile> Config::profiles() const {
+    std::vector<Profile> out;
+    for (const auto& e : fs::directory_iterator(dir_ + "/profiles")) {
+        if (e.path().extension() != ".json") continue;
+        try {
+            Profile p = profileFromJson(Json::parse(readFile(e.path().string())));
+            p.id = e.path().stem().string();
+            if (isValidId(p.id)) out.push_back(std::move(p));
+        } catch (const std::exception& ex) {
+            log::error("Ignoring damaged profile " + e.path().string() + ": " + ex.what());
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const Profile& a, const Profile& b) { return a.name < b.name; });
+    return out;
 }
 
-Config& Config::getInstance() {
-    std::call_once(initFlag, createConfigInstance);
-    return *configInstance;
+std::optional<Profile> Config::findProfile(const std::string& idOrName) const {
+    auto all = profiles();
+    for (auto& p : all)
+        if (p.id == idOrName) return p;
+    for (auto& p : all)
+        if (p.name == idOrName) return p;
+    return std::nullopt;
 }
 
-bool Config::initialize(const std::filesystem::path& configDir) {
-    return pImpl->initialize(configDir);
+Profile Config::requireProfile(const std::string& idOrName) const {
+    auto p = findProfile(idOrName);
+    if (!p) throw Error("Profile not found: " + idOrName);
+    return *p;
 }
 
-bool Config::save() {
-    return pImpl->saveConfig();
+Profile Config::saveProfile(Profile p) {
+    const auto all = profiles();
+    for (const auto& o : all)
+        if (o.name == p.name && o.id != p.id) throw Error("Another profile is already named '" + p.name + "'");
+    if (p.id.empty()) {
+        // The random suffix keeps two computers sharing one disk out of each other's folders.
+        p.id = slug(p.name) + "-" + randomHex(4);
+    }
+    for (const auto& o : all) {
+        if (o.id == p.id && o.destinationPath != p.destinationPath) {
+            ProfileState s = state(p.id);
+            s.destinationId.clear();
+            s.lastSuccess = 0;
+            saveState(p.id, s);
+        }
+    }
+    writeFileAtomic(path("profiles", p.id, ".json"), Json(p).dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
+    return p;
 }
 
-const ApplicationConfig& Config::getApplicationConfig() const {
-    return pImpl->getApplicationConfig();
+void Config::deleteProfile(const std::string& id) {
+    if (::unlink(path("profiles", id, ".json").c_str()) != 0) throw SysError("Cannot delete profile " + id, errno);
+    ::unlink(path("state", id, ".json").c_str());
+    ::unlink(path("keys", id, "").c_str());
 }
 
-void Config::setApplicationConfig(const ApplicationConfig& config) {
-    pImpl->setApplicationConfig(config);
+Settings Config::settings() const {
+    const std::string file = dir_ + "/settings.json";
+    if (!fs::exists(file)) return {};
+    try {
+        return settingsFromJson(Json::parse(readFile(file)));
+    } catch (const std::exception& e) {
+        log::warn("Using default settings, " + file + " is damaged: " + e.what());
+        return {};
+    }
 }
 
-std::optional<BackupProfile> Config::getBackupProfile(const std::string& name) const {
-    return pImpl->getBackupProfile(name);
+void Config::saveSettings(const Settings& s) { writeFileAtomic(dir_ + "/settings.json", Json(s).dump(2) + "\n"); }
+
+ProfileState Config::state(const std::string& id) const {
+    ProfileState s;
+    const std::string file = path("state", id, ".json");
+    if (!fs::exists(file)) return s;
+    try {
+        const Json j = Json::parse(readFile(file));
+        s.destinationId = j.value("destinationId", "");
+        s.lastAttempt = j.value("lastAttempt", std::time_t{0});
+        s.lastSuccess = j.value("lastSuccess", std::time_t{0});
+        s.lastReminder = j.value("lastReminder", std::time_t{0});
+        s.lastError = j.value("lastError", "");
+    } catch (const std::exception& e) {
+        // Do not fall back to an unbound state: that would disable the wrong-disk check.
+        throw Error("State file " + file + " is damaged: " + e.what());
+    }
+    return s;
 }
 
-std::vector<BackupProfile> Config::getAllBackupProfiles() const {
-    return pImpl->getAllBackupProfiles();
+void Config::saveState(const std::string& id, const ProfileState& s) {
+    writeFileAtomic(path("state", id, ".json"),
+                    Json{{"destinationId", s.destinationId},
+                         {"lastAttempt", s.lastAttempt},
+                         {"lastSuccess", s.lastSuccess},
+                         {"lastReminder", s.lastReminder},
+                         {"lastError", s.lastError}}
+                            .dump(2, ' ', false, Json::error_handler_t::replace) + "\n");
 }
 
-bool Config::saveBackupProfile(const BackupProfile& profile) {
-    return pImpl->saveProfile(profile);
+void Config::setPassphrase(const std::string& id, const std::string& passphrase) {
+    if (passphrase.size() < 8) throw Error("The passphrase must have at least 8 characters");
+    writeFileAtomic(path("keys", id, ""), passphrase);
 }
 
-bool Config::deleteBackupProfile(const std::string& name) {
-    return pImpl->deleteProfile(name);
+std::string Config::passphrase(const std::string& id) const {
+    if (const char* p = std::getenv("UTM_PASSPHRASE"); p && *p) return p;
+    const std::string file = path("keys", id, "");
+    return fs::exists(file) ? readFile(file) : "";
 }
 
 } // namespace utm

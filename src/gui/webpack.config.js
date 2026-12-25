@@ -1,71 +1,57 @@
 const path = require('path');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 
-const isProduction = process.env.NODE_ENV === 'production';
-
-const config = {
-  mode: isProduction ? 'production' : 'development',
-  devtool: isProduction ? false : 'source-map',
-  entry: {
-    main: './src/main/index.ts',
-    renderer: './src/renderer/index.tsx',
-  },
-  output: {
-    path: path.resolve(__dirname, 'dist'),
-    filename: '[name].js',
-  },
-  resolve: {
-    extensions: ['.js', '.jsx', '.ts', '.tsx', '.json'],
-    alias: {
-      '@': path.resolve(__dirname, 'src'),
-    },
-  },
+const common = {
+  output: { path: path.resolve(__dirname, 'dist'), filename: '[name].js' },
+  resolve: { extensions: ['.ts', '.tsx', '.js'] },
+  performance: { hints: false },
   module: {
     rules: [
       {
-        test: /\.(ts|tsx)$/,
+        test: /\.tsx?$/,
         exclude: /node_modules/,
         use: {
           loader: 'babel-loader',
           options: {
             presets: [
-              '@babel/preset-env',
-              '@babel/preset-react',
+              ['@babel/preset-env', { targets: { electron: '27' } }],
+              ['@babel/preset-react', { runtime: 'automatic' }],
               '@babel/preset-typescript',
             ],
           },
         },
       },
-      {
-        test: /\.css$/,
-        use: ['style-loader', 'css-loader'],
-      },
-      {
-        test: /\.s[ac]ss$/i,
-        use: ['style-loader', 'css-loader', 'sass-loader'],
-      },
-      {
-        test: /\.(png|svg|jpg|jpeg|gif)$/i,
-        type: 'asset/resource',
-      },
-      {
-        test: /\.(woff|woff2|eot|ttf|otf)$/i,
-        type: 'asset/resource',
-      },
+      { test: /\.css$/, use: ['style-loader', 'css-loader'] },
+      { test: /\.png$/, type: 'asset/resource', generator: { filename: '[name][ext]' } },
+      // Pages opened from a file cannot fetch other files, so the model is part of the script.
+      { test: /\.glb$/, type: 'asset/inline' },
     ],
-  },
-  plugins: [
-    new HtmlWebpackPlugin({
-      template: './src/renderer/index.html',
-      filename: 'index.html',
-      chunks: ['renderer'],
-    }),
-  ],
-  target: 'electron-renderer',
-  node: {
-    __dirname: false,
-    __filename: false,
   },
 };
 
-module.exports = config; 
+const icons = {
+  ...common,
+  name: 'icons',
+  target: 'web',
+  entry: { page: './tools/icons/page.ts' },
+  output: { path: path.resolve(__dirname, 'tools/icons/build'), filename: '[name].js' },
+};
+
+module.exports = (env) => (env.icons ? icons : [
+  {
+    ...common,
+    name: 'main',
+    target: 'electron-main',
+    entry: { main: './src/main/index.ts' },
+    node: { __dirname: false },
+  },
+  { ...common, name: 'preload', target: 'electron-preload', entry: { preload: './src/main/preload.ts' } },
+  {
+    ...common,
+    name: 'renderer',
+    target: 'web',
+    devtool: false,
+    entry: { renderer: './src/renderer/index.tsx' },
+    plugins: [new HtmlWebpackPlugin({ template: './src/renderer/index.html' })],
+  },
+]);

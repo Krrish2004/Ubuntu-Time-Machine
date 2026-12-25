@@ -1,0 +1,9 @@
+#!/bin/sh
+# Without a command this opens the app; anything else goes to the backup engine.
+gui=/opt/ubuntu-time-machine/ubuntu-time-machine
+case "${1:-}" in
+    ''|--route=*)
+        [ -x "$gui" ] && exec "$gui" "$@"
+        exec utm-core --help ;;
+    *) exec utm-core "$@" ;;
+esac

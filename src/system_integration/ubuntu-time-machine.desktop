@@ -1,10 +1,27 @@
 [Desktop Entry]
+Type=Application
 Name=Ubuntu Time Machine
-Comment=Professional backup solution for Ubuntu
-Exec=/usr/bin/ubuntu-time-machine
+Comment=Back up your files and go back to earlier versions
+Exec=ubuntu-time-machine
 Icon=ubuntu-time-machine
 Terminal=false
-Type=Application
-Categories=Utility;System;Archiving;
-Keywords=backup;restore;time machine;
-StartupNotify=true 
+Categories=Utility;Archiving;
+Keywords=backup;restore;snapshot;versions;
+StartupNotify=true
+Actions=backup;stop;browse;settings;
+
+[Desktop Action backup]
+Name=Back Up Now
+Exec=ubuntu-time-machine backup-now
+
+[Desktop Action stop]
+Name=Stop Backing Up
+Exec=ubuntu-time-machine stop
+
+[Desktop Action browse]
+Name=Browse Backups
+Exec=ubuntu-time-machine --route=/browse
+
+[Desktop Action settings]
+Name=Settings
+Exec=ubuntu-time-machine --route=/settings

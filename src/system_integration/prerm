@@ -1,13 +1,6 @@
 #!/bin/sh
 set -e
 
-# Stop the application if it's running
-pkill -f ubuntu-time-machine || true
-
-# Stop and disable the systemd service if systemd is running
-if [ -d /run/systemd/system ]; then
-    systemctl --no-reload disable ubuntu-time-machine.service || true
-    systemctl stop ubuntu-time-machine.service || true
+if [ "$1" = remove ] && command -v systemctl >/dev/null; then
+    systemctl --global disable ubuntu-time-machine.service >/dev/null 2>&1 || true
 fi
-
-exit 0 

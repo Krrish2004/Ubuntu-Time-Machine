@@ -1,235 +1,115 @@
 /**
  * @file config.hpp
- * @brief Configuration manager for Ubuntu Time Machine
- * @author Ubuntu Time Machine Team
- * @copyright Copyright (c) 2024, GPLv3
+ * @brief Backup profiles, application settings and per-profile state on disk
+ *
+ *   <config>/settings.json          application settings
+ *   <config>/profiles/<id>.json     one file per profile
+ *   <config>/state/<id>.json        last run, last success, bound destination
+ *   <config>/keys/<id>              passphrase (0600) of an encrypted profile
+ *   <config>/run/<id>.{lock,json,cancel}   the backup in progress
  */
-
 #pragma once
 
+#include <ctime>
+#include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <vector>
-#include <map>
-#include <filesystem>
-#include <memory>
-#include <optional>
-#include <chrono>
-#include <any>
-#include <functional>
-#include "logging.hpp"  // Include the logging header for LogLevel type
 
 namespace utm {
 
-/**
- * @brief Represents schedule type for backups
- */
-enum class ScheduleType {
-    HOURLY,
-    DAILY,
-    WEEKLY,
-    MONTHLY,
-    CUSTOM
+using Json = nlohmann::json;
+
+enum class Frequency { Hourly, Daily, Weekly, Monthly };
+
+struct Schedule {
+    bool enabled = false;
+    Frequency frequency = Frequency::Hourly;
+    int hour = 2;       ///< Local time, for daily and longer schedules
+    int minute = 0;
+    int dayOfWeek = 0;  ///< 0 = Sunday
+    int dayOfMonth = 1; ///< Clamped to the length of the month
 };
 
-/**
- * @brief Configuration for a backup schedule
- */
-struct ScheduleConfig {
-    ScheduleType type = ScheduleType::DAILY;              ///< Schedule type
-    std::chrono::system_clock::time_point startTime;      ///< Initial start time
-    std::chrono::hours interval = std::chrono::hours(24); ///< Interval for custom schedules
-    int dayOfWeek = 1;                                    ///< Day of week for weekly (0=Sunday)
-    int dayOfMonth = 1;                                   ///< Day of month for monthly
-    bool enabled = true;                                  ///< Whether the schedule is enabled
+struct Retention {
+    bool autoDelete = true;
+    int keepHourly = 24;  ///< Keep every backup of this many hours
+    int keepDaily = 30;
+    int keepWeekly = 52;
+    int keepMonthly = 24;
+    int keepYearly = 10;
 };
 
-/**
- * @brief Retention policy for backup rotation
- */
-struct RetentionPolicy {
-    int keepDaily = 7;                                    ///< Keep daily backups for 7 days
-    int keepWeekly = 4;                                   ///< Keep weekly backups for 4 weeks
-    int keepMonthly = 12;                                 ///< Keep monthly backups for 12 months
-    int keepYearly = 5;                                   ///< Keep yearly backups for 5 years
-    bool autoDelete = true;                               ///< Automatically delete old backups
+struct Profile {
+    std::string id;
+    std::string name;
+    std::vector<std::string> sourcePaths;
+    std::string destinationPath;
+    std::vector<std::string> excludePatterns;
+    bool useStandardExclusions = true;
+    int compressionLevel = 0; ///< 0 = store files as they are
+    bool encryptionEnabled = false;
+    bool verifyAfterBackup = true;
+    Schedule schedule;
+    Retention retention;
 };
 
-/**
- * @brief Configuration for a backup profile
- */
-struct BackupProfile {
-    std::string name;                                     ///< Profile name
-    std::vector<std::filesystem::path> sourcePaths;       ///< Source paths
-    std::filesystem::path destinationPath;                ///< Destination path
-    std::vector<std::string> excludePatterns;             ///< Patterns to exclude
-    bool useCompression = false;                          ///< Whether to use compression
-    int compressionLevel = 6;                             ///< Compression level (0-9)
-    bool useEncryption = false;                           ///< Whether to use encryption
-    std::string encryptionMethod;                         ///< Encryption method
-    bool verifyBackup = true;                             ///< Whether to verify backups
-    bool useHardLinks = true;                             ///< Whether to use hard links
-    int threadCount = 0;                                  ///< Thread count (0 = auto)
-    ScheduleConfig schedule;                              ///< Backup schedule
-    RetentionPolicy retention;                            ///< Retention policy
+struct Settings {
+    std::string theme = "system"; ///< system | light | dark
+    bool startMinimized = false;
+    bool closeToTray = true;
+    bool showNotifications = true;
+    bool pauseOnBattery = true;
+    int minFreeSpaceMb = 1024;    ///< Always left free on the destination
+    int reminderDays = 10;        ///< Warn after this many days without a backup; 0 = never
 };
 
-/**
- * @brief General application configuration
- */
-struct ApplicationConfig {
-    std::filesystem::path logDirectory;                   ///< Log directory
-    LogLevel logLevel = LogLevel::INFO;                   ///< Default log level
-    std::string defaultLanguage = "en";                   ///< Default language
-    bool checkUpdates = true;                             ///< Whether to check for updates
-    bool darkTheme = false;                               ///< Whether to use dark theme
-    bool minimizeToTray = true;                           ///< Whether to minimize to tray
-    bool showNotifications = true;                        ///< Whether to show notifications
-    bool startMinimized = false;                          ///< Whether to start minimized
-    bool autoStart = false;                               ///< Whether to start on boot
-    bool limitCpuUsage = true;                            ///< Whether to limit CPU usage
-    int maxCpuPercentage = 50;                            ///< Maximum CPU percentage
-    bool pauseOnBattery = true;                           ///< Whether to pause on battery
-    bool pauseOnMeteredConnection = true;                 ///< Whether to pause on metered connection
-    size_t maxLogSize = 10 * 1024 * 1024;                 ///< Maximum log size (10 MB)
-    int maxLogFiles = 5;                                  ///< Maximum number of log files
+struct ProfileState {
+    std::string destinationId;    ///< Identity of the disk this profile is bound to
+    std::time_t lastAttempt = 0;
+    std::time_t lastSuccess = 0;
+    std::time_t lastReminder = 0;
+    std::string lastError;
 };
 
-/**
- * @brief Configuration change event
- */
-using ConfigChangeCallback = std::function<void(const std::string& key, const std::any& value)>;
+void to_json(Json& j, const Profile& p);
+void to_json(Json& j, const Settings& s);
+/// Accepts current files, v2.0 files (every value a string) and the GUI's JSON. Validates.
+Profile profileFromJson(const Json& j);
+Settings settingsFromJson(const Json& j, Settings base = {});
 
-// Forward declaration of helper class
-class ConfigCreator;
-
-/**
- * @brief Configuration manager for the application
- */
 class Config {
 public:
-    /**
-     * @brief Get the global configuration instance
-     * @return Reference to the configuration
-     */
-    static Config& getInstance();
+    explicit Config(std::string directory);
+    static std::string defaultDirectory();
 
-    /**
-     * @brief Static method to create a Config instance (for internal use only)
-     * @return Unique pointer to Config
-     */
-    static std::unique_ptr<Config> create();
+    const std::string& directory() const { return dir_; }
 
-    /**
-     * @brief Destructor
-     */
-    ~Config();
+    std::vector<Profile> profiles() const;
+    std::optional<Profile> findProfile(const std::string& idOrName) const;
+    Profile requireProfile(const std::string& idOrName) const;
+    /// Assigns an id when empty and returns the stored profile.
+    Profile saveProfile(Profile p);
+    void deleteProfile(const std::string& id);
 
-    /**
-     * @brief Initialize the configuration
-     * @param configDir Configuration directory
-     * @return true if initialization was successful, false otherwise
-     */
-    bool initialize(const std::filesystem::path& configDir);
+    Settings settings() const;
+    void saveSettings(const Settings& s);
 
-    /**
-     * @brief Save the configuration
-     * @return true if save was successful, false otherwise
-     */
-    bool save();
+    ProfileState state(const std::string& id) const;
+    void saveState(const std::string& id, const ProfileState& s);
 
-    /**
-     * @brief Get the application configuration
-     * @return Application configuration
-     */
-    const ApplicationConfig& getApplicationConfig() const;
+    void setPassphrase(const std::string& id, const std::string& passphrase);
+    /// From UTM_PASSPHRASE, else the stored key file, else empty.
+    std::string passphrase(const std::string& id) const;
 
-    /**
-     * @brief Set the application configuration
-     * @param config Application configuration
-     */
-    void setApplicationConfig(const ApplicationConfig& config);
-
-    /**
-     * @brief Get a backup profile by name
-     * @param name Profile name
-     * @return Backup profile or nullopt if not found
-     */
-    std::optional<BackupProfile> getBackupProfile(const std::string& name) const;
-
-    /**
-     * @brief Get all backup profiles
-     * @return Vector of all backup profiles
-     */
-    std::vector<BackupProfile> getAllBackupProfiles() const;
-
-    /**
-     * @brief Add or update a backup profile
-     * @param profile Backup profile
-     * @return true if successful, false otherwise
-     */
-    bool saveBackupProfile(const BackupProfile& profile);
-
-    /**
-     * @brief Delete a backup profile
-     * @param name Profile name
-     * @return true if successful, false otherwise
-     */
-    bool deleteBackupProfile(const std::string& name);
-
-    /**
-     * @brief Get a configuration value
-     * @tparam T Value type
-     * @param key Configuration key
-     * @param defaultValue Default value if key not found
-     * @return Configuration value or default value
-     */
-    template<typename T>
-    T getValue(const std::string& key, const T& defaultValue) const;
-
-    /**
-     * @brief Set a configuration value
-     * @tparam T Value type
-     * @param key Configuration key
-     * @param value Value to set
-     */
-    template<typename T>
-    void setValue(const std::string& key, const T& value);
-
-    /**
-     * @brief Register a callback for configuration changes
-     * @param callback Function to call when configuration changes
-     * @return Callback ID for unregistering
-     */
-    int registerChangeCallback(ConfigChangeCallback callback);
-
-    /**
-     * @brief Unregister a change callback
-     * @param callbackId Callback ID from registerChangeCallback
-     */
-    void unregisterChangeCallback(int callbackId);
+    std::string runPath(const std::string& id, const std::string& suffix) const;
 
 private:
-    /**
-     * @brief Constructor (private for singleton)
-     */
-    Config();
-
-    // Prevent copying and assignment
-    Config(const Config&) = delete;
-    Config& operator=(const Config&) = delete;
-    Config(Config&&) = delete;
-    Config& operator=(Config&&) = delete;
-
-    class Impl;
-    std::unique_ptr<Impl> pImpl;
+    std::string path(const std::string& sub, const std::string& id, const std::string& ext) const;
+    void importLegacyProfiles();
+    std::string dir_;
 };
 
-/**
- * @brief Get the global configuration
- * @return Reference to the global configuration
- */
-inline Config& getConfig() {
-    return Config::getInstance();
-}
+bool isValidId(const std::string& id);
 
-} // namespace utm 
+} // namespace utm

@@ -1,350 +1,250 @@
-import { app, BrowserWindow, ipcMain, Menu, Tray, dialog, shell } from 'electron';
-import * as path from 'path';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron';
+import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
-import * as childProcess from 'child_process';
-import * as electronLog from 'electron-log';
+import * as os from 'os';
+import * as path from 'path';
+import type { FileItem, ProfileStatus, Progress, Result, Settings } from '../shared';
 
-// Configure logging
-electronLog.transports.console.level = 'debug';
-electronLog.transports.file.level = 'debug';
-electronLog.info('Application starting');
+const ROUTES = ['/', '/browse', '/profiles', '/settings'];
 
-// Store windows globally to prevent garbage collection
-let mainWindow: BrowserWindow | null = null;
+/** utm-core: from UTM_CORE, the source tree when developing, or the installed package. */
+function findCore(): string {
+  const candidates = [
+    process.env.UTM_CORE,
+    app.isPackaged ? undefined : path.join(app.getAppPath(), '../../out/src/core/utm-core'),
+    '/usr/bin/utm-core',
+  ];
+  return candidates.find((c): c is string => !!c && fs.existsSync(c)) ?? '';
+}
+
+let core = '';
+let window: BrowserWindow | null = null;
 let tray: Tray | null = null;
-let isQuitting = false;
+let quitting = false;
+let restoring: ChildProcess | null = null;
+let settings: Settings | null = null;
 
-// Path to core binary
-const isDevelopment = process.env.NODE_ENV !== 'production';
-const coreExecutablePath = isDevelopment
-  ? path.join(process.cwd(), '../core/build/bin/utm-core')
-  : path.join(process.resourcesPath, 'bin/utm-core');
+function runCore<T>(
+  args: string[],
+  options: { stdin?: string; onProgress?: (p: Progress) => void; onSpawn?: (c: ChildProcess) => void } = {},
+): Promise<Result<T>> {
+  return new Promise((resolve) => {
+    const child = spawn(core, ['--json', ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+    options.onSpawn?.(child);
+    let buffer = '';
+    let last = '';
+    let stderr = '';
+    const line = (text: string) => {
+      if (text.startsWith('PROGRESS:')) options.onProgress?.(JSON.parse(text.slice(9)));
+      else if (text) last = text;
+    };
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      const lines = (buffer + chunk).split('\n');
+      buffer = lines.pop() ?? '';
+      lines.forEach(line);
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-2000); });
+    child.stdin.on('error', () => undefined); // The command may exit without reading its input.
+    child.stdin.end(options.stdin ?? '');
+    child.on('error', (e) => resolve({ ok: false, error: `The backup engine could not be started: ${e.message}` }));
+    child.on('close', () => {
+      line(buffer);
+      try {
+        const data = JSON.parse(last);
+        resolve(typeof data.error === 'string' ? { ok: false, error: data.error } : { ok: true, data });
+      } catch {
+        resolve({ ok: false, error: stderr.trim() || 'The backup engine stopped unexpectedly' });
+      }
+    });
+  });
+}
 
-electronLog.info(`Core executable path: ${coreExecutablePath}`);
-electronLog.info(`Development mode: ${isDevelopment}`);
+async function getStatus(): Promise<ProfileStatus[]> {
+  const r = await runCore<{ profiles: ProfileStatus[] }>(['status']);
+  return r.ok ? r.data.profiles : [];
+}
 
-/**
- * Create the main application window
- */
-function createMainWindow() {
-  electronLog.info('Creating main window');
-  mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 800,
-    minWidth: 800,
+function notify(title: string, body: string) {
+  if (settings?.showNotifications && Notification.isSupported()) {
+    const n = new Notification({ title, body });
+    n.on('click', () => showWindow('/'));
+    n.show();
+  }
+}
+
+function startBackup(profileId: string) {
+  // Detached: closing the app must not interrupt a backup. Progress is read through "status".
+  const child = spawn(core, ['start-backup', '--profile-id', profileId], { detached: true, stdio: 'ignore' });
+  child.on('error', (e) => notify('Backup failed', e.message));
+  child.on('exit', async (code) => {
+    void updateTray();
+    if (code === 130) return; // Stopped by the user
+    const p = (await getStatus()).find((s) => s.id === profileId);
+    if (!p) return;
+    if (code === 0) notify('Backup finished', p.name);
+    else if (code === 3) notify('Backup finished with problems', `${p.name}: some files could not be read`);
+    else notify('Backup failed', `${p.name}: ${p.lastError || 'see the log for details'}`);
+  });
+  child.unref();
+}
+
+function showWindow(route?: string) {
+  if (!window) createWindow();
+  window?.show();
+  window?.focus();
+  if (route) window?.webContents.send('navigate', route);
+}
+
+function createWindow() {
+  window = new BrowserWindow({
+    width: 1180,
+    height: 780,
+    minWidth: 820,
     minHeight: 600,
-    webPreferences: {
-      nodeIntegration: false,
-      contextIsolation: true,
-      preload: path.join(__dirname, 'preload.js'),
-    },
     show: false,
+    title: 'Ubuntu Time Machine',
+    backgroundColor: '#1F0515',
+    icon: path.join(app.getAppPath(), 'assets/icons/utm-256x256.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true },
   });
-
-  const htmlPath = path.join(__dirname, '../index.html');
-  electronLog.info(`Loading HTML from: ${htmlPath}`);
-
-  // Load main window content
-  if (isDevelopment) {
-    mainWindow.loadFile(htmlPath);
-    electronLog.info('Opening DevTools in development mode');
-    // Open DevTools in development mode
-    mainWindow.webContents.openDevTools();
-  } else {
-    mainWindow.loadFile(htmlPath);
-  }
-
-  // Show window when ready
-  mainWindow.once('ready-to-show', () => {
-    electronLog.info('Main window ready to show');
-    if (mainWindow) {
-      mainWindow.show();
-    }
+  window.setMenuBarVisibility(false);
+  // The window shows local content only.
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (e) => e.preventDefault());
+  void window.loadFile(path.join(__dirname, 'index.html'));
+  window.once('ready-to-show', () => {
+    if (!settings?.startMinimized || !tray) window?.show();
   });
-
-  // Handle window close event
-  mainWindow.on('close', (event) => {
-    electronLog.debug('Window close event triggered');
-    if (!isQuitting) {
-      electronLog.info('Hiding window instead of closing');
-      event.preventDefault();
-      if (mainWindow) {
-        mainWindow.hide();
-      }
-      return false;
-    }
-    electronLog.info('Window closing');
-    return true;
+  window.on('close', (e) => {
+    if (quitting || !settings?.closeToTray || !tray) return;
+    e.preventDefault();
+    window?.hide();
   });
-
-  // Clean up on closed
-  mainWindow.on('closed', () => {
-    electronLog.info('Main window closed');
-    mainWindow = null;
-  });
-
-  return mainWindow;
+  window.on('closed', () => { window = null; });
 }
 
-/**
- * Create the system tray icon
- */
+async function updateTray() {
+  if (!tray) return;
+  const status = await getStatus();
+  const running = status.filter((s) => s.running);
+  const last = Math.max(0, ...status.map((s) => s.lastSuccess));
+  const headline = running.length
+    ? `Backing up ${running[0].name}: ${Math.floor(running[0].progress?.percentComplete ?? 0)}%`
+    : last ? `Latest backup: ${new Date(last * 1000).toLocaleString()}` : 'No backups yet';
+  tray.setToolTip(`Ubuntu Time Machine\n${headline}`);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: headline, enabled: false },
+    { type: 'separator' },
+    running.length
+      ? { label: 'Stop backing up', click: () => void runCore(['stop']).then(updateTray) }
+      : { label: 'Back up now', enabled: status.length > 0, click: () => { status.forEach((s) => startBackup(s.id)); setTimeout(updateTray, 1000); } },
+    { label: 'Browse backups', click: () => showWindow('/browse') },
+    { type: 'separator' },
+    { label: 'Open Ubuntu Time Machine', click: () => showWindow() },
+    { label: 'Settings', click: () => showWindow('/settings') },
+    { label: 'Quit', click: () => app.quit() },
+  ]));
+}
+
 function createTray() {
-  electronLog.info('Creating system tray');
-  // For development, use a simple approach
-  let iconPath = path.join(__dirname, '..', 'assets', 'icons', '16x16.png');
-  electronLog.debug(`Looking for icon at: ${iconPath}`);
-  
-  // Fallback to a system icon if our custom icon is not found
-  if (!fs.existsSync(iconPath)) {
-    const alternateIconPath = path.join(__dirname, 'assets', 'icons', '16x16.png');
-    electronLog.debug(`Primary icon not found, trying alternate path: ${alternateIconPath}`);
-    iconPath = alternateIconPath;
-    
-    // Create a directory for the icon if it doesn't exist
-    if (!fs.existsSync(path.dirname(iconPath))) {
-      electronLog.debug('Creating icon directory');
-      fs.mkdirSync(path.dirname(iconPath), { recursive: true });
-      // Touch the file to create it if it doesn't exist
-      fs.writeFileSync(iconPath, '');
-      electronLog.debug('Created empty icon file as fallback');
-    }
-  }
-  
-  electronLog.info(`Using icon from: ${iconPath}`);
-  tray = new Tray(iconPath);
-  const contextMenu = Menu.buildFromTemplate([
-    { label: 'Show Ubuntu Time Machine', click: () => { 
-      electronLog.info('Tray: Show application clicked');
-      if (mainWindow) mainWindow.show(); 
-    }},
-    { type: 'separator' },
-    { label: 'Perform Backup Now', click: () => { 
-      electronLog.info('Tray: Perform Backup clicked');
-      sendToRenderer('trigger-backup'); 
-    }},
-    { label: 'Check for Updates', click: () => {
-      electronLog.info('Tray: Check for Updates clicked');
-      checkForUpdates();
-    }},
-    { type: 'separator' },
-    { label: 'Quit', click: () => { 
-      electronLog.info('Tray: Quit clicked');
-      isQuitting = true; 
-      app.quit(); 
-    }},
-  ]);
+  const icon = nativeImage.createFromPath(path.join(app.getAppPath(), 'assets/icons/utm-64x64.png'));
+  if (icon.isEmpty()) return;
+  tray = new Tray(icon.resize({ width: 22, height: 22 }));
+  tray.on('click', () => showWindow());
+  void updateTray();
+  setInterval(updateTray, 15000);
+}
 
-  tray.setToolTip('Ubuntu Time Machine');
-  tray.setContextMenu(contextMenu);
+async function loadSettings() {
+  const r = await runCore<Settings>(['get-settings']);
+  if (r.ok) settings = r.data;
+}
 
-  tray.on('click', () => {
-    electronLog.debug('Tray icon clicked');
-    if (mainWindow) {
-      if (mainWindow.isVisible()) {
-        electronLog.info('Hiding main window from tray click');
-        mainWindow.hide();
-      } else {
-        electronLog.info('Showing main window from tray click');
-        mainWindow.show();
-      }
+/** The folder as it is on the computer now, in the same form as "browse-backup". */
+async function listFolder(folder: string): Promise<{ exists: boolean; items: FileItem[] }> {
+  let names: string[];
+  try { names = await fs.promises.readdir(folder); } catch { return { exists: false, items: [] }; }
+  const items = await Promise.all(names.map(async (name): Promise<FileItem | null> => {
+    const full = path.join(folder, name);
+    try {
+      const s = await fs.promises.lstat(full);
+      const type = s.isDirectory() ? 'directory' : s.isSymbolicLink() ? 'link' : s.isFile() ? 'file' : null;
+      if (!type) return null; // Sockets and devices are not backed up.
+      const target = type === 'link' ? await fs.promises.readlink(full) : '';
+      return { name, path: full, type, size: type === 'file' ? s.size : 0, mtime: Math.floor(s.mtimeMs / 1000), target };
+    } catch { return null; } // Deleted in the meantime
+  }));
+  return { exists: true, items: items.filter((i): i is FileItem => !!i) };
+}
+
+function setupIpc() {
+  const strings = (v: unknown): string[] => {
+    if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new Error('Invalid arguments');
+    return v;
+  };
+  ipcMain.handle('core', (_e, args: unknown, stdin: unknown) =>
+    runCore(strings(args), { stdin: typeof stdin === 'string' ? stdin : undefined }));
+  ipcMain.handle('start-backup', (_e, id: unknown) => {
+    startBackup(String(id));
+  });
+  ipcMain.handle('restore', async (_e, args: unknown) => {
+    if (restoring) return { ok: false, error: 'Another restore is running' };
+    try {
+      return await runCore(['start-restore', ...strings(args)], {
+        onSpawn: (c) => { restoring = c; },
+        onProgress: (p) => window?.webContents.send('restore-progress', p),
+      });
+    } finally {
+      restoring = null;
     }
   });
-
-  return tray;
+  ipcMain.handle('cancel-restore', () => { restoring?.kill('SIGTERM'); });
+  ipcMain.handle('select-folders', async (_e, multiple: unknown) => {
+    const options: Electron.OpenDialogOptions = {
+      properties: ['openDirectory', 'createDirectory', 'showHiddenFiles', ...(multiple ? ['multiSelections' as const] : [])],
+    };
+    const r = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+    return r.canceled ? [] : r.filePaths;
+  });
+  ipcMain.handle('list-folder', (_e, folder: unknown) => listFolder(String(folder)));
+  ipcMain.handle('open-logs', () => {
+    const base = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    return shell.openPath(path.join(base, 'ubuntu-time-machine/logs')).then(() => undefined);
+  });
+  ipcMain.handle('settings-changed', loadSettings);
 }
 
-/**
- * Send a message to the renderer process
- */
-function sendToRenderer(channel: string, ...args: any[]) {
-  electronLog.debug(`Sending to renderer: ${channel}`, args);
-  if (mainWindow && mainWindow.webContents) {
-    mainWindow.webContents.send(channel, ...args);
-  } else {
-    electronLog.warn(`Failed to send to renderer: ${channel} (window not available)`);
-  }
+/** "ubuntu-time-machine --route=/browse", used by the launcher's right-click menu. */
+function routeFrom(argv: string[]): string | undefined {
+  const route = argv.find((a) => a.startsWith('--route='))?.slice(8);
+  return route && ROUTES.includes(route) ? route : undefined;
 }
 
-/**
- * Check for application updates
- */
-function checkForUpdates() {
-  electronLog.info('Checking for updates');
-  // Implementation of checkForUpdates function
-}
+// Keep Electron's own files out of the folder utm-core uses.
+app.setPath('userData', path.join(app.getPath('appData'), 'ubuntu-time-machine-gui'));
 
-// Application initialization
-app.whenReady().then(() => {
-  electronLog.info('Electron app ready');
-  createMainWindow();
-  createTray();
-
-  // Check if core binary exists
-  electronLog.debug(`Checking if core exists at: ${coreExecutablePath}`);
-  if (!fs.existsSync(coreExecutablePath)) {
-    electronLog.error(`Core binary not found at: ${coreExecutablePath}`);
-    dialog.showErrorBox(
-      'Core Component Missing',
-      `The core backup component was not found at: ${coreExecutablePath}`
-    );
-    app.quit();
-    return;
-  }
-  electronLog.info('Core binary verified');
-
-  // Set up IPC handlers
-  setupIpcHandlers();
-
-  // Check for updates on startup
-  if (!isDevelopment) {
-    electronLog.info('Scheduling update check');
-    setTimeout(checkForUpdates, 3000);
-  }
-});
-
-// Prevent multiple instances
-const gotTheLock = app.requestSingleInstanceLock();
-if (!gotTheLock) {
-  electronLog.warn('Another instance is already running. Quitting this instance.');
+if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  electronLog.info('Got single instance lock');
-  app.on('second-instance', () => {
-    electronLog.info('Second instance detected, focusing main window');
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
+  app.on('second-instance', (_e, argv) => showWindow(routeFrom(argv)));
+  app.on('before-quit', () => { quitting = true; });
+  app.on('window-all-closed', () => {
+    if (!tray || !settings?.closeToTray) app.quit();
+  });
+  void app.whenReady().then(async () => {
+    core = findCore();
+    if (!core) {
+      dialog.showErrorBox('Backup engine missing', 'utm-core was not found. Reinstall Ubuntu Time Machine, or build it first.');
+      app.exit(1);
+      return;
     }
+    setupIpc();
+    await loadSettings();
+    createTray();
+    createWindow();
+    const route = routeFrom(process.argv);
+    if (route) window?.webContents.once('did-finish-load', () => setTimeout(() => showWindow(route), 200));
   });
 }
-
-// MacOS specific behavior
-app.on('activate', () => {
-  electronLog.debug('Activate event triggered');
-  if (BrowserWindow.getAllWindows().length === 0) {
-    electronLog.info('No windows found, creating main window');
-    createMainWindow();
-  }
-});
-
-// Prepare to quit
-app.on('before-quit', () => {
-  electronLog.info('Application is preparing to quit');
-  isQuitting = true;
-});
-
-// Clean up
-app.on('quit', () => {
-  electronLog.info('Application is quitting');
-  tray = null;
-});
-
-// Set up IPC handlers for renderer communication
-function setupIpcHandlers() {
-  electronLog.info('Setting up IPC handlers');
-
-  // Execute core command
-  ipcMain.handle('execute-core-command', async (event, args: string[]) => {
-    electronLog.info(`Executing core command with args: ${args.join(' ')}`);
-    return new Promise((resolve, reject) => {
-      electronLog.debug(`Spawning process: ${coreExecutablePath} ${args.join(' ')}`);
-      const command = childProcess.spawn(coreExecutablePath, args);
-      
-      let stdout = '';
-      let stderr = '';
-      
-      command.stdout.on('data', (data) => {
-        const chunk = data.toString();
-        stdout += chunk;
-        electronLog.debug(`Core stdout: ${chunk.trim()}`);
-        sendToRenderer('core-command-output', chunk);
-      });
-      
-      command.stderr.on('data', (data) => {
-        const chunk = data.toString();
-        stderr += chunk;
-        electronLog.warn(`Core stderr: ${chunk.trim()}`);
-        sendToRenderer('core-command-error', chunk);
-      });
-      
-      command.on('close', (code) => {
-        electronLog.info(`Core command completed with code: ${code}`);
-        if (code === 0) {
-          electronLog.debug('Command successful');
-          resolve({ success: true, stdout, stderr });
-        } else {
-          electronLog.error(`Command failed with code ${code}`);
-          reject({ success: false, code, stdout, stderr });
-        }
-      });
-      
-      command.on('error', (error) => {
-        electronLog.error(`Error executing core command: ${error.message}`);
-        reject({ success: false, error: error.message });
-      });
-    });
-  });
-
-  // Get list of available backup profiles
-  ipcMain.handle('get-backup-profiles', async () => {
-    electronLog.info('Getting backup profiles');
-    return new Promise((resolve, reject) => {
-      electronLog.debug(`Executing: ${coreExecutablePath} --list-profiles`);
-      const command = childProcess.spawn(coreExecutablePath, ['--list-profiles']);
-      
-      let stdout = '';
-      let stderr = '';
-      
-      command.stdout.on('data', (data) => {
-        const chunk = data.toString();
-        stdout += chunk;
-        electronLog.debug(`Profile list stdout: ${chunk.trim()}`);
-      });
-      
-      command.stderr.on('data', (data) => {
-        const chunk = data.toString();
-        stderr += chunk;
-        electronLog.warn(`Profile list stderr: ${chunk.trim()}`);
-      });
-      
-      command.on('close', (code) => {
-        electronLog.info(`Profile list command completed with code: ${code}`);
-        if (code === 0) {
-          const lines = stdout.split('\n').filter(line => line.trim().startsWith('-'));
-          const profiles = lines.map(line => line.trim().substring(2).trim());
-          electronLog.info(`Found ${profiles.length} profiles`);
-          electronLog.debug(`Profiles: ${JSON.stringify(profiles)}`);
-          resolve(profiles);
-        } else {
-          electronLog.error(`Profile list failed with code ${code}: ${stderr}`);
-          reject({ code, stderr });
-        }
-      });
-      
-      command.on('error', (error) => {
-        electronLog.error(`Error listing profiles: ${error.message}`);
-        reject(error);
-      });
-    });
-  });
-
-  // Open external URL
-  ipcMain.handle('open-external-url', async (event, url: string) => {
-    electronLog.info(`Opening external URL: ${url}`);
-    return shell.openExternal(url);
-  });
-
-  // Show open directory dialog
-  ipcMain.handle('show-open-directory-dialog', async () => {
-    electronLog.info('Showing directory selection dialog');
-    const result = await dialog.showOpenDialog({
-      properties: ['openDirectory']
-    });
-    electronLog.info(`Directory selection result: ${result.canceled ? 'canceled' : result.filePaths.join(', ')}`);
-    return result.filePaths;
-  });
-  
-  electronLog.info('IPC handlers setup complete');
-} 
