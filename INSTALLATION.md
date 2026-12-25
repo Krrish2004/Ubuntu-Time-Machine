@@ -14,11 +14,16 @@ If an upgrade was already cut off, run the command above, then install the packa
 
 ## Install
 
-Build the package as described in [PACKAGING.md](PACKAGING.md), then:
+There is no ready-made package of version 2.1 yet. Install the tools listed in [PACKAGING.md](PACKAGING.md), then build and install it:
 
 ```bash
+git clone https://github.com/Krrish2004/Ubuntu-Time-Machine.git
+cd Ubuntu-Time-Machine
+./build-package.sh
 sudo apt install ./out/ubuntu-time-machine_2.1.0_amd64.deb
 ```
+
+If you have version 2.0, read [the section above](#upgrading-from-version-20-do-this-first) before the last command.
 
 Scheduled backups start at your next login. To start them now, save a profile with a schedule in the app, or run `utm-core service enable`.
 

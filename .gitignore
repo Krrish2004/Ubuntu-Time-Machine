@@ -1,37 +1,14 @@
-# Prerequisites
-*.d
-
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-
-# Fortran module files
-*.mod
-*.smod
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
+# Dependencies
+node_modules/
 
 # Build output
 /out/
-__pycache__/
+/build/
+/src/gui/dist/
 /src/gui/tools/icons/build/
+__pycache__/
+
+# LaTeX output
+/utm_research_paper/*.aux
+/utm_research_paper/*.log
+/utm_research_paper/*.out

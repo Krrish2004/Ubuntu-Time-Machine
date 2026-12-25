@@ -1,4 +1,4 @@
-// Draws the icons from the 3D model: npm run icons
+// Draws the icons and the README banner from the 3D model: npm run icons
 const { app, BrowserWindow, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -23,6 +23,9 @@ app.whenReady().then(async () => {
       fs.writeFileSync(path.join(assets, file), image.toPNG());
       console.log(file, image.getSize());
     }
+    const banner = nativeImage.createFromDataURL(await window.webContents.executeJavaScript('banner(3200)'));
+    fs.writeFileSync(path.join(__dirname, '../../../../docs/images/banner.png'), banner.resize({ width: 1600, quality: 'best' }).toPNG());
+    console.log('banner.png');
     app.exit(0);
   } catch (e) { console.error(e); app.exit(1); }
 });

@@ -13,7 +13,7 @@ for arg in "$@"; do
     esac
 done
 for tool in cmake g++ dpkg-shlibdeps python3 $([ $core_only = 1 ] || echo npm); do
-    command -v "$tool" >/dev/null || { echo "Missing: $tool. See INSTALLATION.md for the packages to install." >&2; exit 1; }
+    command -v "$tool" >/dev/null || { echo "Missing: $tool. See PACKAGING.md for the packages to install." >&2; exit 1; }
 done
 
 out=$PWD/out app=

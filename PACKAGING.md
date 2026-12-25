@@ -15,6 +15,21 @@ The script builds the engine and the app, runs the tests, and writes `out/ubuntu
 
 Dependencies are worked out from the libraries of the computer that builds the package. Build on the oldest Ubuntu release the package should run on, and on the same type of processor.
 
+`npm ci` downloads the app's dependencies and Electron, so the first build needs an internet connection. `node_modules` and everything else that is generated stay out of git.
+
+## Working on the app
+
+`./run-dev.sh` builds the engine and starts the app from the source tree. `./run-dev.sh --core-only` builds the engine only.
+
+If Electron stops with "The SUID sandbox helper binary was found, but is not configured correctly", your system restricts the sandbox that Chromium uses, as Ubuntu 24.04 and newer do. Set up the helper once after each `npm ci`. The installed package does this by itself.
+
+```bash
+sudo chown root:root src/gui/node_modules/electron/dist/chrome-sandbox
+sudo chmod 4755 src/gui/node_modules/electron/dist/chrome-sandbox
+```
+
+`npm run icons` in `src/gui` draws the icons and the README banner again after a change to the 3D model.
+
 ## Releasing
 
 1. Set the version in `CMakeLists.txt` and `src/gui/package.json`.

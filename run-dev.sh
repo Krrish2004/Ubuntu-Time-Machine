@@ -6,6 +6,6 @@ cmake -S . -B out -DCMAKE_BUILD_TYPE=Debug
 cmake --build out -j "$(nproc)"
 [ "${1:-}" = --core-only ] && exit
 cd src/gui
-[ -e node_modules/.package-lock.json ] || npm ci
+[ -e node_modules/electron/dist/electron ] || npm ci
 npm run build
 exec npm start

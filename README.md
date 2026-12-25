@@ -1,6 +1,12 @@
+![Ubuntu Time Machine: automatic backups, and an easy way back](docs/images/banner.png)
+
 # Ubuntu Time Machine
 
 Automatic, versioned backups for Ubuntu, with an app for going back to earlier versions of your files. Inspired by Apple's Time Machine.
+
+[Install](INSTALLATION.md) · [Build](PACKAGING.md) · [First backup](#first-backup) · [Command line](#command-line)
+
+![The overview: time of the latest and next backup, and free space on the backup disk](docs/images/overview.webp)
 
 ## What it does
 
@@ -14,6 +20,10 @@ Automatic, versioned backups for Ubuntu, with an app for going back to earlier v
 - **A command line** that can do everything the app does.
 
 It needs Ubuntu 22.04 or newer. See [INSTALLATION.md](INSTALLATION.md) to install and [PACKAGING.md](PACKAGING.md) to build.
+
+## Going back in time
+
+![An earlier version of a folder, with the timeline of backups on the right](docs/images/browse.webp)
 
 ## First backup
 
@@ -50,6 +60,10 @@ Add `--json` for output that scripts can read. Exit codes: 0 success, 1 failure,
 - Exclusions are names (`node_modules`, `*.iso`) or full paths. Version 2.0 matched any part of a path.
 - Backups made by version 2.0 are left alone, but this version does not list them. Its profiles are imported.
 
+## Not available
+
+AppImage and Snap packages, backing up directly to cloud storage or over SSH (mount the storage first), translations, encrypted file names, changing a passphrase, and reading version 2.0 backups.
+
 ## Where things are
 
 | | |
@@ -64,10 +78,11 @@ Without compression and encryption, the files in `data/` are ordinary files you 
 
 - `src/core`: the backup engine and command line (C++20)
 - `src/gui`: the app (Electron, React). It only calls `utm-core --json`.
-- `src/gui/assets/models`: the 3D parts of the app, as a [Sculta](https://www.npmjs.com/package/sculta-3d) script and the model made from it. `npm run icons` in `src/gui` draws the icons from the same model.
+- `src/gui/assets/models`: the 3D parts of the app, as a [Sculta](https://www.npmjs.com/package/sculta-3d) script and the model made from it. `npm run icons` in `src/gui` draws the icons and the banner above from the same model.
 - `src/system_integration`: launcher, service and package scripts
+- `utm_research_paper`: a paper about the project
 
-`./run-dev.sh` builds and starts everything from the source tree.
+`./run-dev.sh` builds and starts everything from the source tree. See [PACKAGING.md](PACKAGING.md#working-on-the-app) if the app does not start.
 
 ## License
 
